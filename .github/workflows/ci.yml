@@ -76,3 +76,35 @@ jobs:
 
       - name: Run tests with coverage
         run: pytest --cov
+
+  docker:
+    name: Docker Compose stack
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    # Throwaway credentials that exist only inside this job.
+    env:
+      POSTGRES_USER: ci_user
+      POSTGRES_PASSWORD: ci_password
+      POSTGRES_DB: taskdb
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build and start the stack
+        run: docker compose up --detach --build --wait --wait-timeout 120
+
+      - name: Smoke test the API
+        run: |
+          curl --fail-with-body --silent --show-error http://127.0.0.1:8000/health
+          curl --fail-with-body --silent --show-error \
+            -X POST http://127.0.0.1:8000/api/v1/users \
+            -H 'Content-Type: application/json' \
+            -d '{"name": "CI", "email": "ci@example.com"}'
+
+      - name: Show container logs
+        if: failure()
+        run: docker compose logs

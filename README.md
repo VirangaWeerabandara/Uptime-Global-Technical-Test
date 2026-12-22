@@ -8,30 +8,58 @@ A REST API for managing users and tasks, and assigning tasks to users. Built wit
 
 ## Quick start
 
-Requirements:
+There are two ways to run the API. Both serve it at http://127.0.0.1:8000, with interactive docs at http://127.0.0.1:8000/docs. Run every command from the project root; the commands are for macOS and Linux.
 
-- Python 3.13 (see `.python-version`)
-- Docker with Docker Compose, used only to run PostgreSQL 18
+Both start by creating your `.env` file from the example:
 
-Run every command from the project root. The commands are for macOS and Linux.
+```bash
+cp .env.example .env   # local development values; change the password if you like
+```
+
+### Option 1: everything in Docker Compose
+
+Needs only Docker with Docker Compose. One command builds the API image, starts PostgreSQL, applies the migrations and starts the API:
+
+```bash
+docker compose up --build
+```
+
+Add `-d --wait` to run it in the background and return once the API is healthy. Other useful commands:
+
+```bash
+docker compose logs -f api   # follow the API logs
+docker compose down          # stop everything; data is kept
+docker compose down -v       # stop everything and delete the database
+```
+
+Compose runs three services, in order:
+
+1. `db`: PostgreSQL 18. Compose waits until its health check passes.
+2. `migrate`: runs `alembic upgrade head` once, then exits.
+3. `api`: starts only after `migrate` succeeds, and has its own health check on `/health`.
+
+Code changes need a rebuild: run `docker compose up --build` again. For live reload while developing, use Option 2.
+
+### Option 2: run the API with Python
+
+Needs Python 3.13 (see `.python-version`) and Docker Compose for the database only. Use this to develop, run the tests and get live reload:
 
 ```bash
 python3.13 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements-dev.txt
-cp .env.example .env          # local development values; change the password if you like
-docker compose up -d --wait   # starts PostgreSQL and waits until it is healthy
-alembic upgrade head          # applies database migrations
-uvicorn app.main:app --reload # starts the API
+docker compose up -d --wait db   # starts only PostgreSQL and waits until it is healthy
+alembic upgrade head             # applies database migrations
+uvicorn app.main:app --reload    # starts the API
 ```
 
-The API listens on http://127.0.0.1:8000. Interactive docs are at http://127.0.0.1:8000/docs.
+Naming the `db` service starts only PostgreSQL. A plain `docker compose up` would also start the API container on port 8000, which would clash with `uvicorn`. If it is running, stop it with `docker compose stop api`.
 
-`requirements.txt` holds the runtime dependencies and `requirements-dev.txt` adds the test and lint tools. Both pin exact versions of the packages they list.
+`requirements.txt` holds the runtime dependencies, which are all the Docker image installs. `requirements-dev.txt` adds the test and lint tools. Both pin exact versions of the packages they list.
 
 ### Database
 
-`docker-compose.yml` runs one PostgreSQL 18 container with two databases:
+In both options, `docker-compose.yml` runs one PostgreSQL 18 container with two databases:
 
 - `taskdb` (`POSTGRES_DB`) for the running app
 - `taskdb_test` (`<POSTGRES_DB>_test`) for the test suite, created by [`docker/postgres/init/01-create-test-database.sh`](docker/postgres/init/01-create-test-database.sh)
@@ -40,12 +68,15 @@ The container is published on host port 5433, so it does not clash with a Postgr
 
 ### Troubleshooting
 
-- **`ports are not available` when starting Docker Compose:** another program is using port 5433. Set `POSTGRES_PORT` in `.env` to a free port, and change the port in `DATABASE_URL` and `TEST_DATABASE_URL` to match.
+- **`ports are not available` when starting Docker Compose:** another program is using port 5433 or 8000.
+  - For 5433, set `POSTGRES_PORT` in `.env` to a free port, and change the port in `DATABASE_URL` and `TEST_DATABASE_URL` to match.
+  - For 8000, set `API_PORT` in `.env`. That changes only the API container's host port; with `uvicorn`, use `--port` instead.
+- **The API container exits, or `migrate` fails:** run `docker compose logs migrate api` to see why.
 - **`database "taskdb_test" does not exist` when running tests:** the init script runs only when the data volume is first created, so an older volume may not have the test database. Recreate the volume (this deletes all local data):
 
   ```bash
   docker compose down -v
-  docker compose up -d --wait
+  docker compose up -d --wait db
   alembic upgrade head
   ```
 
@@ -56,12 +87,13 @@ Settings are read from environment variables, or from a `.env` file in the proje
 | Variable            | Required   | Used by        | Description                                                                 |
 | ------------------- | ---------- | -------------- | --------------------------------------------------------------------------- |
 | `APP_NAME`          | No         | App            | Title shown in the OpenAPI docs. Default `Task Management API`.             |
-| `DATABASE_URL`      | Yes        | App, Alembic   | SQLAlchemy URL, e.g. `postgresql+psycopg://user:password@localhost:5433/taskdb`. |
+| `DATABASE_URL`      | Yes        | App, Alembic   | SQLAlchemy URL, e.g. `postgresql+psycopg://user:password@localhost:5433/taskdb`. Used when running with Python. In Docker Compose, the `api` and `migrate` services build their own from the `POSTGRES_*` values, pointing at `db:5432`. |
 | `TEST_DATABASE_URL` | For tests  | Test suite     | Test database URL. Its database name must end in `_test`, because tests delete data in it. |
 | `POSTGRES_USER`     | For Docker | Docker Compose | Database user created in the container.                                     |
-| `POSTGRES_PASSWORD` | For Docker | Docker Compose | Password for that user. Local development only.                             |
+| `POSTGRES_PASSWORD` | For Docker | Docker Compose | Password for that user. Local development only. It goes into a URL, so avoid `@`, `:`, `/` and `#`. |
 | `POSTGRES_DB`       | For Docker | Docker Compose | Main database name. The test database is this name plus `_test`.            |
-| `POSTGRES_PORT`     | No         | Docker Compose | Host port for the container. Default `5433`.                                |
+| `POSTGRES_PORT`     | No         | Docker Compose | Host port for PostgreSQL. Default `5433`.                                   |
+| `API_PORT`          | No         | Docker Compose | Host port for the API container. Default `8000`.                            |
 
 The app fails to start if `DATABASE_URL` is missing, rather than guessing a database.
 
@@ -286,7 +318,7 @@ curl -i http://127.0.0.1:8000/api/v1/tasks/1
 # 404 {"detail": "Task 1 not found"}
 ```
 
-To start again from an empty database, run `docker compose down -v`, then `docker compose up -d --wait` and `alembic upgrade head`.
+To start again from an empty database, run `docker compose down -v`. Then, with Option 1, run `docker compose up -d --build --wait`; with Option 2, run `docker compose up -d --wait db` and `alembic upgrade head`.
 
 ## Data model
 
@@ -339,7 +371,7 @@ New migration files are linted and formatted with Ruff automatically. Review eve
 
 ## Tests
 
-The tests need PostgreSQL running (`docker compose up -d --wait`) and `TEST_DATABASE_URL` set. They never use `DATABASE_URL`'s database.
+The tests run with Python, as in Option 2. They need PostgreSQL running (`docker compose up -d --wait db`) and `TEST_DATABASE_URL` set. They never use `DATABASE_URL`'s database.
 
 ```bash
 pytest --cov                 # full run with coverage report; fails below 90%
@@ -371,9 +403,9 @@ ruff format .                # apply formatting
 
 ## Continuous integration
 
-GitHub Actions runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml) on every push to `dev` and `main`, and on pull requests targeting `dev` or `main`. It uses the Python version from `.python-version` and a PostgreSQL 18 service container with a health check. The database credentials are throwaway values that exist only inside the CI job.
+GitHub Actions runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml) on every push to `dev` and `main`, and on pull requests targeting `dev` or `main`. It has two jobs, which run in parallel. The database credentials in both are throwaway values that exist only inside the job.
 
-The steps run in this order:
+**Lint and test** uses the Python version from `.python-version` and a PostgreSQL 18 service container with a health check. Its steps run in this order:
 
 ```bash
 pip install -r requirements-dev.txt
@@ -385,7 +417,9 @@ alembic check
 pytest --cov
 ```
 
-Any failing step fails the workflow, including coverage below 90%. When a newer commit is pushed, older runs are cancelled on `dev` and pull requests, but never on `main`. The job token can only read the repository, and the job times out after 10 minutes.
+**Docker Compose stack** checks that Option 1 works. It builds the image, starts all three services with `docker compose up --detach --build --wait`, then calls `/health` and creates a user through the containerised API. If it fails, it prints the container logs.
+
+Any failing step fails the workflow, including coverage below 90%. When a newer commit is pushed, older runs are cancelled on `dev` and pull requests, but never on `main`. The job token can only read the repository, and each job times out after 10 minutes.
 
 ## Design decisions
 
@@ -402,6 +436,8 @@ Any failing step fails the workflow, including coverage below 90%. When a newer 
 - **Offset pagination with a fixed order by `id`.** It is simple and stable for this scale, and returns a plain JSON array.
 - **Thin layers, no generic abstractions.** Routes (`app/api`), schemas (`app/schemas`), models (`app/models`) and database functions (`app/crud`) are separate modules of plain functions. There are no repository or service classes.
 - **Synchronous SQLAlchemy.** Routes are plain `def` functions, which FastAPI runs in a thread pool, so a slow query does not block the event loop.
+- **Migrations run as their own one-off Compose service.** `api` waits for `migrate` to finish successfully, so the API never serves requests against an old schema, and a failed migration stops the start-up visibly. Running migrations inside the API's start command would repeat them on every restart, and in every copy if the API were scaled out.
+- **A small, unprivileged image.** The Dockerfile installs only `requirements.txt`, copies only `app/`, `migrations/` and `alembic.ini`, and runs as a non-root user. The Python version matches `.python-version` exactly. Dependencies are installed before the code is copied, so a code change does not reinstall them. `.dockerignore` keeps `.env`, tests and local caches out of the image, and the database URL is passed in at run time.
 - **Tests against real PostgreSQL, built by the real migrations.** Constraint, enum, trigger and foreign-key behaviour cannot be trusted on SQLite or mocks. Building the test schema with `alembic upgrade head` means the migrations are tested on every run.
 
 ## Assumptions
@@ -423,7 +459,7 @@ Any failing step fails the workflow, including coverage below 90%. When a newer 
 - **Richer querying**: multiple values per filter, sorting, text search on titles, due-date ranges, and a filter for unassigned tasks.
 - **Concurrency control for updates**: `ETag` and `If-Match` headers, so two clients editing the same task cannot silently overwrite each other.
 - **API polish**: a `Location` header on `201` responses, and a standard error format such as RFC 9457 problem details.
-- **Operations**: a readiness endpoint that checks the database, structured logging with request IDs, and a Dockerfile for deploying the API itself.
+- **Operations**: a readiness endpoint that checks the database, structured logging with request IDs, and a production setup for the container (several Uvicorn workers, secrets from a secret store instead of `.env`).
 - **Supply chain and code quality**: a full lock file (for example pip-tools or uv) for every transitive dependency, Dependabot, type checking with mypy or Pyright in CI, and pre-commit hooks.
 
 ## Project structure
@@ -447,7 +483,9 @@ app/
 migrations/                # Alembic environment
   versions/                # migration scripts
 docker/postgres/init/      # scripts run when the database volume is created
-docker-compose.yml         # local PostgreSQL
+docker-compose.yml         # PostgreSQL, the migrate step and the API
+Dockerfile                 # API image
+.dockerignore              # keeps .env, tests and caches out of the image
 tests/
   conftest.py              # test database, migrations, cleanup, client and data fixtures
   alembic_helpers.py       # runs Alembic commands on a test connection
