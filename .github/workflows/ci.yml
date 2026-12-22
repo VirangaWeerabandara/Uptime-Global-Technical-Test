@@ -71,5 +71,8 @@ jobs:
       - name: Run migrations
         run: alembic upgrade head
 
+      - name: Check models match migrations
+        run: alembic check
+
       - name: Run tests with coverage
         run: pytest --cov
