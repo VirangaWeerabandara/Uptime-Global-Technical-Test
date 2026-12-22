@@ -67,15 +67,29 @@ ruff format --check .        # check formatting
 ruff format .                # apply formatting
 ```
 
+## Continuous integration
+
+GitHub Actions runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml) on every push to `dev` and `main`, and on pull requests targeting `dev` or `main`. It uses the Python version from `.python-version` and runs the same commands as above, in this order:
+
+```bash
+pip install -r requirements-dev.txt
+ruff check .
+ruff format --check .
+pytest --cov
+```
+
+Any failing step fails the workflow, including coverage below 90%. When a newer commit is pushed, older runs are cancelled on `dev` and pull requests, but never on `main`.
+
 ## Project structure
 
 ```
+.github/workflows/ci.yml  # CI pipeline
 app/
-  main.py          # app factory and router registration
-  core/config.py   # settings loaded from environment variables
-  api/             # route handlers
-  schemas/         # Pydantic request and response models
+  main.py                 # app factory and router registration
+  core/config.py          # settings loaded from environment variables
+  api/                    # route handlers
+  schemas/                # Pydantic request and response models
 tests/
-  api/             # endpoint tests
-  unit/            # tests that need no database
+  api/                    # endpoint tests
+  unit/                   # tests that need no database
 ```
