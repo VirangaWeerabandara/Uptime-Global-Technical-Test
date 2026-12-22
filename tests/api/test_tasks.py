@@ -542,6 +542,176 @@ class TestUpdateTask:
         assert task_json(stored) == before
 
 
+class TestAssignTask:
+    def assignee_url(self, task_id: int) -> str:
+        return f"{TASKS_URL}/{task_id}/assignee"
+
+    def test_assigns_a_user(
+        self,
+        client: TestClient,
+        db_session: Session,
+        create_task: CreateTask,
+        create_user: CreateUser,
+    ) -> None:
+        task = create_task(title="Write report", priority=TaskPriority.HIGH)
+        user = create_user()
+        before = task_json(task)
+
+        response = client.put(self.assignee_url(task.id), json={"user_id": user.id})
+
+        assert response.status_code == 200
+        body = response.json()
+        assert {**body, "updated_at": None} == {
+            **before,
+            "assigned_user_id": user.id,
+            "updated_at": None,
+        }
+        assert datetime.fromisoformat(body["updated_at"]) > datetime.fromisoformat(
+            str(before["updated_at"])
+        )
+        stored = fetch_task(db_session, task.id)
+        assert stored is not None
+        assert stored.assigned_user_id == user.id
+
+    def test_reassigns_to_another_user(
+        self,
+        client: TestClient,
+        db_session: Session,
+        create_task: CreateTask,
+        create_user: CreateUser,
+    ) -> None:
+        first, second = create_user(), create_user()
+        task = create_task(assigned_user_id=first.id)
+
+        response = client.put(self.assignee_url(task.id), json={"user_id": second.id})
+
+        assert response.status_code == 200
+        assert response.json()["assigned_user_id"] == second.id
+        stored = fetch_task(db_session, task.id)
+        assert stored is not None
+        assert stored.assigned_user_id == second.id
+
+    def test_unassigns_with_null(
+        self,
+        client: TestClient,
+        db_session: Session,
+        create_task: CreateTask,
+        create_user: CreateUser,
+    ) -> None:
+        user = create_user()
+        task = create_task(assigned_user_id=user.id)
+
+        response = client.put(self.assignee_url(task.id), json={"user_id": None})
+
+        assert response.status_code == 200
+        assert response.json()["assigned_user_id"] is None
+        stored = fetch_task(db_session, task.id)
+        assert stored is not None
+        assert stored.assigned_user_id is None
+        db_session.expire_all()
+        assert db_session.get(User, user.id) is not None
+
+    def test_unassigning_an_unassigned_task_is_allowed(
+        self, client: TestClient, create_task: CreateTask
+    ) -> None:
+        task = create_task()
+        before = task_json(task)
+
+        response = client.put(self.assignee_url(task.id), json={"user_id": None})
+
+        assert response.status_code == 200
+        assert response.json() == before
+
+    def test_overdue_task_can_be_assigned(
+        self, client: TestClient, create_task: CreateTask, create_user: CreateUser
+    ) -> None:
+        task = create_task(due_date=date(2000, 1, 1))
+        user = create_user()
+
+        response = client.put(self.assignee_url(task.id), json={"user_id": user.id})
+
+        assert response.status_code == 200
+        assert response.json()["assigned_user_id"] == user.id
+        assert response.json()["due_date"] == PAST_DATE
+
+    def test_missing_task_returns_404(
+        self, client: TestClient, create_user: CreateUser
+    ) -> None:
+        user = create_user()
+
+        response = client.put(self.assignee_url(999), json={"user_id": user.id})
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": "Task 999 not found"}
+
+    def test_missing_user_returns_404(
+        self,
+        client: TestClient,
+        db_session: Session,
+        create_task: CreateTask,
+        create_user: CreateUser,
+    ) -> None:
+        user = create_user()
+        task = create_task(assigned_user_id=user.id)
+        before = task_json(task)
+
+        response = client.put(self.assignee_url(task.id), json={"user_id": 999})
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": "User 999 not found"}
+        stored = fetch_task(db_session, task.id)
+        assert stored is not None
+        assert task_json(stored) == before
+
+    def test_missing_user_id_returns_422(
+        self, client: TestClient, db_session: Session, create_task: CreateTask
+    ) -> None:
+        task = create_task()
+        before = task_json(task)
+
+        response = client.put(self.assignee_url(task.id), json={})
+
+        assert response.status_code == 422
+        error = response.json()["detail"][0]
+        assert (error["loc"], error["type"]) == (["body", "user_id"], "missing")
+        stored = fetch_task(db_session, task.id)
+        assert stored is not None
+        assert task_json(stored) == before
+
+    def test_missing_body_returns_422(
+        self, client: TestClient, create_task: CreateTask
+    ) -> None:
+        task = create_task()
+
+        response = client.put(self.assignee_url(task.id))
+
+        assert response.status_code == 422
+
+    @pytest.mark.parametrize("user_id", ["1", True, 1.5, 0, -1, 2**31])
+    def test_invalid_user_id_returns_422(
+        self, client: TestClient, create_task: CreateTask, user_id: object
+    ) -> None:
+        task = create_task()
+
+        response = client.put(self.assignee_url(task.id), json={"user_id": user_id})
+
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"] == ["body", "user_id"]
+
+    def test_unknown_field_returns_422(
+        self, client: TestClient, create_task: CreateTask, create_user: CreateUser
+    ) -> None:
+        task = create_task()
+        user = create_user()
+
+        response = client.put(
+            self.assignee_url(task.id), json={"user_id": user.id, "status": "COMPLETED"}
+        )
+
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["type"] == "extra_forbidden"
+
+
 class TestDeleteTask:
     def test_deletes_task(
         self, client: TestClient, db_session: Session, create_task: CreateTask

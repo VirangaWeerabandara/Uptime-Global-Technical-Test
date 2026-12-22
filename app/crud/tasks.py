@@ -54,6 +54,12 @@ def update_task(db: Session, task: Task, data: TaskUpdate) -> Task:
     return task
 
 
+def assign_task(db: Session, task: Task, user_id: int | None) -> Task:
+    task.assigned_user_id = user_id
+    _commit(db, user_id)
+    return task
+
+
 def delete_task(db: Session, task: Task) -> None:
     db.delete(task)
     db.commit()

@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.models import TaskPriority, TaskStatus
-from app.schemas.task import TaskCreate, TaskUpdate, utc_today
+from app.schemas.task import TaskAssignment, TaskCreate, TaskUpdate, utc_today
 from app.schemas.user import UserCreate, UserUpdate
 
 
@@ -179,6 +179,31 @@ class TestTaskUpdate:
 
         with pytest.raises(ValidationError):
             TaskUpdate.model_validate({"due_date": "2030-06-14"})
+
+
+class TestTaskAssignment:
+    def test_accepts_a_user_id(self) -> None:
+        assert TaskAssignment.model_validate({"user_id": 3}).user_id == 3
+
+    def test_accepts_null_to_unassign(self) -> None:
+        assert TaskAssignment.model_validate({"user_id": None}).user_id is None
+
+    def test_requires_user_id(self) -> None:
+        with pytest.raises(ValidationError) as exc_info:
+            TaskAssignment.model_validate({})
+
+        assert error_types(exc_info) == ["missing"]
+
+    @pytest.mark.parametrize("user_id", [True, "3", 3.0, 0])
+    def test_rejects_non_integer_or_non_positive_user_id(self, user_id: object) -> None:
+        with pytest.raises(ValidationError):
+            TaskAssignment.model_validate({"user_id": user_id})
+
+    def test_rejects_unknown_fields(self) -> None:
+        with pytest.raises(ValidationError) as exc_info:
+            TaskAssignment.model_validate({"user_id": 3, "assigned_user_id": 3})
+
+        assert error_types(exc_info) == ["extra_forbidden"]
 
 
 def test_utc_today_uses_utc_not_local_time() -> None:

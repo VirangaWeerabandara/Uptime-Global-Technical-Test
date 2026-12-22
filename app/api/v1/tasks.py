@@ -6,7 +6,7 @@ from app.api.dependencies import DbSession
 from app.api.params import DEFAULT_LIMIT, Limit, Offset, ResourceId
 from app.crud import tasks as crud
 from app.models import Task
-from app.schemas.task import TaskCreate, TaskResponse, TaskUpdate
+from app.schemas.task import TaskAssignment, TaskCreate, TaskResponse, TaskUpdate
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
 
@@ -51,6 +51,17 @@ def get_task(task: ExistingTask) -> TaskResponse:
 def update_task(task: ExistingTask, data: TaskUpdate, db: DbSession) -> TaskResponse:
     try:
         task = crud.update_task(db, task, data)
+    except crud.AssignedUserNotFoundError as error:
+        raise user_not_found(error) from None
+    return TaskResponse.model_validate(task)
+
+
+@router.put("/{task_id}/assignee")
+def assign_task(
+    task: ExistingTask, data: TaskAssignment, db: DbSession
+) -> TaskResponse:
+    try:
+        task = crud.assign_task(db, task, data.user_id)
     except crud.AssignedUserNotFoundError as error:
         raise user_not_found(error) from None
     return TaskResponse.model_validate(task)

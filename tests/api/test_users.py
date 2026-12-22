@@ -8,10 +8,11 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models import User
+from app.models import Task, User
 
 USERS_URL = "/api/v1/users"
 CreateUser = Callable[..., User]
+CreateTask = Callable[..., Task]
 
 
 def fetch_user(db_session: Session, user_id: int) -> User | None:
@@ -422,6 +423,32 @@ class TestDeleteUser:
         assert response.status_code == 204
         assert response.content == b""
         assert fetch_user(db_session, user_id) is None
+
+    def test_keeps_assigned_tasks_and_unassigns_them(
+        self,
+        client: TestClient,
+        db_session: Session,
+        create_user: CreateUser,
+        create_task: CreateTask,
+    ) -> None:
+        user = create_user()
+        other_user = create_user()
+        tasks = [create_task(assigned_user_id=user.id) for _ in range(2)]
+        other_task = create_task(assigned_user_id=other_user.id)
+
+        response = client.delete(f"{USERS_URL}/{user.id}")
+
+        assert response.status_code == 204
+        for task in tasks:
+            task_response = client.get(f"/api/v1/tasks/{task.id}")
+            assert task_response.status_code == 200
+            assert task_response.json()["assigned_user_id"] is None
+        db_session.expire_all()
+        assert [db_session.get(Task, task.id).assigned_user_id for task in tasks] == [
+            None,
+            None,
+        ]
+        assert db_session.get(Task, other_task.id).assigned_user_id == other_user.id
 
     def test_missing_user_returns_404(self, client: TestClient) -> None:
         response = client.delete(f"{USERS_URL}/999")

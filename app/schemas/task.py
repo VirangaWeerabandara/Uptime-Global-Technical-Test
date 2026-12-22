@@ -72,6 +72,14 @@ class TaskUpdate(BaseModel):
     due_date: DueDate | None = None
 
 
+class TaskAssignment(BaseModel):
+    """Body of PUT /tasks/{id}/assignee. user_id is required; null unassigns."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: UserReference | None
+
+
 class TaskResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

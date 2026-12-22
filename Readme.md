@@ -2,7 +2,7 @@
 
 A REST API for managing users and tasks, built with FastAPI and PostgreSQL.
 
-> **Status:** user and task CRUD endpoints are implemented. The task assignment endpoint and task filtering are added in later steps.
+> **Status:** user and task CRUD endpoints and task assignment are implemented. Task filtering is added in a later step.
 
 ## Requirements
 
@@ -79,6 +79,7 @@ All request and response bodies are JSON. Resource endpoints are under `/api/v1`
 | GET    | `/api/v1/tasks/{id}`  | Get one task                        | 200     |
 | PATCH  | `/api/v1/tasks/{id}`  | Update the fields sent              | 200     |
 | DELETE | `/api/v1/tasks/{id}`  | Delete a task                       | 204     |
+| PUT    | `/api/v1/tasks/{id}/assignee` | Assign or unassign a task   | 200     |
 
 `/health` returns `{"status": "ok"}` and reports only that the process is up. It does not check the database.
 
@@ -102,6 +103,7 @@ Rules:
 - Emails are unique regardless of letter case. A duplicate returns `409`, including when two requests race, because the database's unique constraint decides.
 - `id` and `created_at` are set by the server. Sending them, or any other unknown field, returns `422`.
 - `PATCH` changes only the fields in the body; `{}` changes nothing. `null` is rejected for `name` and `email`.
+- `DELETE` keeps the user's tasks and unassigns them (`assigned_user_id` becomes `null`). The database does this through `ON DELETE SET NULL`, in the same statement as the delete.
 
 Examples:
 
@@ -157,6 +159,7 @@ Rules:
 - `due_date` must be a string. A number returns `422`, rather than being read as a Unix timestamp.
 - The past-date check only runs on a `due_date` that is sent, so an overdue task can still be edited, for example to mark it `COMPLETED`.
 - `PATCH` changes only the fields in the body. `updated_at` changes whenever a field's value changes. `{}`, or a body that only repeats the current values, changes nothing, including `updated_at`.
+- `updated_at` is set by the application. When deleting a user unassigns their tasks, the database does that directly, so those tasks keep their previous `updated_at`.
 - `id`, `created_at` and `updated_at` are set by the server. Sending them, or any other unknown field, returns `422`.
 
 Examples:
@@ -179,6 +182,28 @@ curl -X PATCH http://127.0.0.1:8000/api/v1/tasks/1 \
   -d '{"status": "COMPLETED", "due_date": null}'
 curl -X DELETE http://127.0.0.1:8000/api/v1/tasks/1
 ```
+
+### Assigning a task
+
+`PUT /api/v1/tasks/{id}/assignee` sets the task's assignee and returns the updated task.
+
+```bash
+# Assign, or reassign, to user 1
+curl -X PUT http://127.0.0.1:8000/api/v1/tasks/1/assignee \
+  -H 'Content-Type: application/json' \
+  -d '{"user_id": 1}'
+
+# Unassign
+curl -X PUT http://127.0.0.1:8000/api/v1/tasks/1/assignee \
+  -H 'Content-Type: application/json' \
+  -d '{"user_id": null}'
+```
+
+- `user_id` is required: `{}` returns `422`. `null` unassigns.
+- `user_id` must be a JSON integer, the same rule as `assigned_user_id`.
+- A missing task returns `404` (`Task 999 not found`). A missing user returns `404` (`User 999 not found`) and leaves the task unchanged.
+- It uses the same user check as `assigned_user_id` in create and `PATCH`, so the two ways of assigning behave identically. Use whichever suits the client.
+- It works on overdue tasks, because it does not touch `due_date`.
 
 ### Pagination
 
