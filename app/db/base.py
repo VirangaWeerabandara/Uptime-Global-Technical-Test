@@ -12,5 +12,10 @@ NAMING_CONVENTION = {
 }
 
 
+# Largest value of a PostgreSQL integer column. IDs above it would make the
+# database raise an out-of-range error (500) instead of the API returning 422.
+MAX_INTEGER_ID = 2**31 - 1
+
+
 class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)

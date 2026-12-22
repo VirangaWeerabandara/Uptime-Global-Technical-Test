@@ -1,6 +1,10 @@
+from datetime import UTC, date, datetime
+
 import pytest
 from pydantic import ValidationError
 
+from app.models import TaskPriority, TaskStatus
+from app.schemas.task import TaskCreate, TaskUpdate, utc_today
 from app.schemas.user import UserCreate, UserUpdate
 
 
@@ -86,3 +90,96 @@ class TestUserUpdate:
             UserUpdate.model_validate({"created_at": "2020-01-01T00:00:00Z"})
 
         assert error_types(exc_info) == ["extra_forbidden"]
+
+
+class TestTaskCreate:
+    def test_applies_defaults(self) -> None:
+        task = TaskCreate.model_validate({"title": "Write report"})
+
+        assert task.model_dump() == {
+            "title": "Write report",
+            "description": None,
+            "status": TaskStatus.PENDING,
+            "priority": TaskPriority.MEDIUM,
+            "assigned_user_id": None,
+            "due_date": None,
+        }
+
+    def test_trims_title(self) -> None:
+        assert TaskCreate(title="  Write report  ").title == "Write report"
+
+    @pytest.mark.parametrize("title", ["", "   "])
+    def test_rejects_blank_title(self, title: str) -> None:
+        with pytest.raises(ValidationError) as exc_info:
+            TaskCreate(title=title)
+
+        assert error_types(exc_info) == ["string_too_short"]
+
+    def test_accepts_due_date_of_today(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("app.schemas.task.utc_today", lambda: date(2030, 6, 15))
+
+        task = TaskCreate.model_validate({"title": "x", "due_date": "2030-06-15"})
+
+        assert task.due_date == date(2030, 6, 15)
+
+    def test_rejects_due_date_before_today(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("app.schemas.task.utc_today", lambda: date(2030, 6, 15))
+
+        with pytest.raises(ValidationError) as exc_info:
+            TaskCreate.model_validate({"title": "x", "due_date": "2030-06-14"})
+
+        assert "must be today or later (UTC)" in str(exc_info.value)
+
+    def test_rejects_a_number_as_due_date(self) -> None:
+        with pytest.raises(ValidationError) as exc_info:
+            TaskCreate.model_validate({"title": "x", "due_date": 1893456000})
+
+        assert "YYYY-MM-DD" in str(exc_info.value)
+
+    @pytest.mark.parametrize("user_id", [True, "1", 1.0, 0])
+    def test_rejects_non_integer_or_non_positive_user_id(self, user_id: object) -> None:
+        with pytest.raises(ValidationError):
+            TaskCreate.model_validate({"title": "x", "assigned_user_id": user_id})
+
+    def test_rejects_unknown_fields(self) -> None:
+        with pytest.raises(ValidationError) as exc_info:
+            TaskCreate.model_validate({"title": "x", "updated_at": "2020-01-01"})
+
+        assert error_types(exc_info) == ["extra_forbidden"]
+
+
+class TestTaskUpdate:
+    def test_omitted_fields_are_not_set(self) -> None:
+        update = TaskUpdate.model_validate({"priority": "HIGH"})
+
+        assert update.model_dump(exclude_unset=True) == {"priority": TaskPriority.HIGH}
+
+    @pytest.mark.parametrize("field", ["title", "status", "priority"])
+    def test_rejects_null_for_required_columns(self, field: str) -> None:
+        with pytest.raises(ValidationError) as exc_info:
+            TaskUpdate.model_validate({field: None})
+
+        assert "must not be null" in str(exc_info.value)
+
+    def test_accepts_null_for_nullable_columns(self) -> None:
+        update = TaskUpdate.model_validate(
+            {"description": None, "assigned_user_id": None, "due_date": None}
+        )
+
+        assert update.model_dump(exclude_unset=True) == {
+            "description": None,
+            "assigned_user_id": None,
+            "due_date": None,
+        }
+
+    def test_rejects_a_past_due_date(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("app.schemas.task.utc_today", lambda: date(2030, 6, 15))
+
+        with pytest.raises(ValidationError):
+            TaskUpdate.model_validate({"due_date": "2030-06-14"})
+
+
+def test_utc_today_uses_utc_not_local_time() -> None:
+    assert utc_today() == datetime.now(UTC).date()

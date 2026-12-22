@@ -7,8 +7,10 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session
 
+from app.crud import tasks as tasks_crud
 from app.crud import users as users_crud
 from app.models import Task, TaskPriority, TaskStatus, User
+from app.schemas.task import TaskCreate
 from app.schemas.user import UserCreate
 
 
@@ -143,4 +145,24 @@ def test_task_enum_columns_reject_unknown_values(
     db_session.rollback()
 
     assert isinstance(exc_info.value.orig, errors.InvalidTextRepresentation)
+    assert db_session.scalar(select(func.count()).select_from(Task)) == 0
+
+
+def test_other_task_integrity_errors_are_not_reported_as_missing_users(
+    db_session: Session,
+) -> None:
+    # model_construct skips validation, so the blank title reaches the database.
+    data = TaskCreate.model_construct(
+        title="   ",
+        description=None,
+        status=TaskStatus.PENDING,
+        priority=TaskPriority.MEDIUM,
+        assigned_user_id=None,
+        due_date=None,
+    )
+
+    with pytest.raises(IntegrityError) as exc_info:
+        tasks_crud.create_task(db_session, data)
+
+    assert isinstance(database_error(exc_info), errors.CheckViolation)
     assert db_session.scalar(select(func.count()).select_from(Task)) == 0

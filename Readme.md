@@ -2,7 +2,7 @@
 
 A REST API for managing users and tasks, built with FastAPI and PostgreSQL.
 
-> **Status:** user endpoints are implemented. The `tasks` table and its migration exist; task endpoints are added in later steps.
+> **Status:** user and task CRUD endpoints are implemented. The task assignment endpoint and task filtering are added in later steps.
 
 ## Requirements
 
@@ -74,6 +74,11 @@ All request and response bodies are JSON. Resource endpoints are under `/api/v1`
 | GET    | `/api/v1/users/{id}`  | Get one user                        | 200     |
 | PATCH  | `/api/v1/users/{id}`  | Update the fields sent              | 200     |
 | DELETE | `/api/v1/users/{id}`  | Delete a user                       | 204     |
+| POST   | `/api/v1/tasks`       | Create a task                       | 201     |
+| GET    | `/api/v1/tasks`       | List tasks (`limit`, `offset`)      | 200     |
+| GET    | `/api/v1/tasks/{id}`  | Get one task                        | 200     |
+| PATCH  | `/api/v1/tasks/{id}`  | Update the fields sent              | 200     |
+| DELETE | `/api/v1/tasks/{id}`  | Delete a task                       | 204     |
 
 `/health` returns `{"status": "ok"}` and reports only that the process is up. It does not check the database.
 
@@ -117,6 +122,64 @@ curl -X PATCH http://127.0.0.1:8000/api/v1/users/1 \
 curl -X DELETE http://127.0.0.1:8000/api/v1/users/1
 ```
 
+### Tasks
+
+A task looks like this:
+
+```json
+{
+  "id": 1,
+  "title": "Write report",
+  "description": "Quarterly numbers",
+  "status": "IN_PROGRESS",
+  "priority": "HIGH",
+  "assigned_user_id": 3,
+  "due_date": "2030-01-31",
+  "created_at": "2026-12-22T11:51:17.252150Z",
+  "updated_at": "2026-12-22T11:51:17.303229Z"
+}
+```
+
+Rules:
+
+| Field              | On create                                  | On `PATCH`                                   |
+| ------------------ | ------------------------------------------ | -------------------------------------------- |
+| `title`            | Required. Trimmed, 1 to 200 characters.    | Same rules. `null` is rejected.              |
+| `description`      | Optional, up to 5000 characters.           | `null` clears it.                            |
+| `status`           | `PENDING` (default), `IN_PROGRESS` or `COMPLETED`. | `null` is rejected.                  |
+| `priority`         | `LOW`, `MEDIUM` (default) or `HIGH`.       | `null` is rejected.                          |
+| `assigned_user_id` | Optional. Must be an existing user's ID.   | `null` unassigns.                            |
+| `due_date`         | Optional `YYYY-MM-DD` string, today or later in UTC. | Same rule when sent. `null` clears it. |
+
+- Enum values are case-sensitive: `"pending"` returns `422`.
+- An unknown `assigned_user_id` returns `404` (`{"detail": "User 999 not found"}`) and nothing is written. The database's foreign key decides, so a user deleted at the same moment cannot slip through.
+- `assigned_user_id` must be a JSON integer. `true` or `"1"` returns `422`, rather than being read as user 1.
+- `due_date` must be a string. A number returns `422`, rather than being read as a Unix timestamp.
+- The past-date check only runs on a `due_date` that is sent, so an overdue task can still be edited, for example to mark it `COMPLETED`.
+- `PATCH` changes only the fields in the body. `updated_at` changes whenever a field's value changes. `{}`, or a body that only repeats the current values, changes nothing, including `updated_at`.
+- `id`, `created_at` and `updated_at` are set by the server. Sending them, or any other unknown field, returns `422`.
+
+Examples:
+
+```bash
+# Create with defaults, then with every field
+curl -X POST http://127.0.0.1:8000/api/v1/tasks \
+  -H 'Content-Type: application/json' \
+  -d '{"title": "Write report"}'
+curl -X POST http://127.0.0.1:8000/api/v1/tasks \
+  -H 'Content-Type: application/json' \
+  -d '{"title": "Ship it", "description": "v1", "status": "IN_PROGRESS",
+       "priority": "HIGH", "assigned_user_id": 1, "due_date": "2030-01-31"}'
+
+# List, get, update, delete
+curl 'http://127.0.0.1:8000/api/v1/tasks?limit=10&offset=0'
+curl http://127.0.0.1:8000/api/v1/tasks/1
+curl -X PATCH http://127.0.0.1:8000/api/v1/tasks/1 \
+  -H 'Content-Type: application/json' \
+  -d '{"status": "COMPLETED", "due_date": null}'
+curl -X DELETE http://127.0.0.1:8000/api/v1/tasks/1
+```
+
 ### Pagination
 
 List endpoints return a JSON array, ordered by `id` so pages are stable.
@@ -130,7 +193,7 @@ List endpoints return a JSON array, ordered by `id` so pages are stable.
 
 | Status | When                                                                 | Body                                                      |
 | ------ | -------------------------------------------------------------------- | --------------------------------------------------------- |
-| 404    | The user does not exist                                              | `{"detail": "User 999 not found"}`                        |
+| 404    | The user or task does not exist, including an unknown `assigned_user_id` | `{"detail": "User 999 not found"}` or `{"detail": "Task 999 not found"}` |
 | 409    | The email is already used by another user                            | `{"detail": "A user with this email already exists"}`     |
 | 422    | Invalid body, unknown field, invalid query parameter or invalid ID   | FastAPI's validation format: `{"detail": [{"loc": [...], "msg": "...", "type": "..."}]}` |
 

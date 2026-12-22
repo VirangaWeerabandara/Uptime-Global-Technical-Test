@@ -5,6 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.crud.errors import violates
 from app.models import User
 from app.schemas.user import UserCreate, UserUpdate
 
@@ -16,14 +17,6 @@ class EmailAlreadyExistsError(Exception):
     pass
 
 
-def _is_duplicate_email(error: IntegrityError) -> bool:
-    cause = error.orig
-    return (
-        isinstance(cause, errors.UniqueViolation)
-        and cause.diag.constraint_name == EMAIL_UNIQUE_CONSTRAINT
-    )
-
-
 def _commit(db: Session) -> None:
     # No "does this email exist?" query first: two concurrent requests could
     # both pass it. The unique constraint is the single source of truth.
@@ -31,7 +24,7 @@ def _commit(db: Session) -> None:
         db.commit()
     except IntegrityError as error:
         db.rollback()
-        if _is_duplicate_email(error):
+        if violates(error, errors.UniqueViolation, EMAIL_UNIQUE_CONSTRAINT):
             raise EmailAlreadyExistsError from error
         raise
 

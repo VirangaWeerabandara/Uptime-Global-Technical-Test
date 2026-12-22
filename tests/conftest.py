@@ -1,4 +1,5 @@
 from collections.abc import Callable, Iterator
+from typing import Any
 
 import pytest
 from alembic import command
@@ -11,7 +12,7 @@ import app.models  # noqa: F401  (registers every model on Base.metadata)
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import create_app
-from app.models import User
+from app.models import Task, User
 from tests.alembic_helpers import PROJECT_ROOT, alembic_config
 
 
@@ -96,3 +97,19 @@ def create_user(db_session: Session) -> Callable[..., User]:
         return user
 
     return _create_user
+
+
+@pytest.fixture
+def create_task(db_session: Session) -> Callable[..., Task]:
+    """Insert a task directly in the database, bypassing the API and its rules."""
+    count = 0
+
+    def _create_task(**fields: Any) -> Task:
+        nonlocal count
+        count += 1
+        task = Task(**{"title": f"Task {count}", **fields})
+        db_session.add(task)
+        db_session.commit()
+        return task
+
+    return _create_task
