@@ -435,6 +435,7 @@ class TestDeleteUser:
         other_user = create_user()
         tasks = [create_task(assigned_user_id=user.id) for _ in range(2)]
         other_task = create_task(assigned_user_id=other_user.id)
+        updated_before = {task.id: task.updated_at for task in tasks}
 
         response = client.delete(f"{USERS_URL}/{user.id}")
 
@@ -443,6 +444,9 @@ class TestDeleteUser:
             task_response = client.get(f"/api/v1/tasks/{task.id}")
             assert task_response.status_code == 200
             assert task_response.json()["assigned_user_id"] is None
+            # Being unassigned is a change, so updated_at moves too.
+            updated_after = datetime.fromisoformat(task_response.json()["updated_at"])
+            assert updated_after > updated_before[task.id]
         db_session.expire_all()
         assert [db_session.get(Task, task.id).assigned_user_id for task in tasks] == [
             None,

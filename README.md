@@ -2,7 +2,7 @@
 
 A REST API for managing users and tasks, built with FastAPI and PostgreSQL.
 
-> **Status:** user and task CRUD endpoints and task assignment are implemented. Task filtering is added in a later step.
+> **Status:** all features are implemented: user and task CRUD, task assignment, and task filtering.
 
 ## Requirements
 
@@ -75,7 +75,7 @@ All request and response bodies are JSON. Resource endpoints are under `/api/v1`
 | PATCH  | `/api/v1/users/{id}`  | Update the fields sent              | 200     |
 | DELETE | `/api/v1/users/{id}`  | Delete a user                       | 204     |
 | POST   | `/api/v1/tasks`       | Create a task                       | 201     |
-| GET    | `/api/v1/tasks`       | List tasks (`limit`, `offset`)      | 200     |
+| GET    | `/api/v1/tasks`       | List tasks, with filters (see below) | 200    |
 | GET    | `/api/v1/tasks/{id}`  | Get one task                        | 200     |
 | PATCH  | `/api/v1/tasks/{id}`  | Update the fields sent              | 200     |
 | DELETE | `/api/v1/tasks/{id}`  | Delete a task                       | 204     |
@@ -159,7 +159,7 @@ Rules:
 - `due_date` must be a string. A number returns `422`, rather than being read as a Unix timestamp.
 - The past-date check only runs on a `due_date` that is sent, so an overdue task can still be edited, for example to mark it `COMPLETED`.
 - `PATCH` changes only the fields in the body. `updated_at` changes whenever a field's value changes. `{}`, or a body that only repeats the current values, changes nothing, including `updated_at`.
-- `updated_at` is set by the application. When deleting a user unassigns their tasks, the database does that directly, so those tasks keep their previous `updated_at`.
+- `updated_at` is maintained by a database trigger, so it also changes when deleting a user unassigns their tasks.
 - `id`, `created_at` and `updated_at` are set by the server. Sending them, or any other unknown field, returns `422`.
 
 Examples:
@@ -182,6 +182,25 @@ curl -X PATCH http://127.0.0.1:8000/api/v1/tasks/1 \
   -d '{"status": "COMPLETED", "due_date": null}'
 curl -X DELETE http://127.0.0.1:8000/api/v1/tasks/1
 ```
+
+### Filtering tasks
+
+`GET /api/v1/tasks` accepts these optional query parameters. Filters combine with AND, apply before `limit` and `offset`, and results stay ordered by `id`.
+
+| Parameter          | Values                                 |
+| ------------------ | -------------------------------------- |
+| `status`           | `PENDING`, `IN_PROGRESS` or `COMPLETED` |
+| `priority`         | `LOW`, `MEDIUM` or `HIGH`              |
+| `assigned_user_id` | A user ID from 1 to 2147483647          |
+
+```bash
+# High-priority pending tasks assigned to user 1, first page of 10
+curl 'http://127.0.0.1:8000/api/v1/tasks?status=PENDING&priority=HIGH&assigned_user_id=1&limit=10'
+```
+
+- Values are case-sensitive: `status=pending` returns `422`, as does any value not listed.
+- A filter that matches nothing returns `200` with `[]`. That includes an `assigned_user_id` that does not exist: it is a search, not a lookup.
+- Query parameters the API does not recognise are ignored, which is FastAPI's default.
 
 ### Assigning a task
 
@@ -247,9 +266,11 @@ IDs in the path must be integers from 1 to 2147483647, the range of the database
 | `assigned_user_id` | `integer`                  | Optional. References `users.id` (`fk_tasks_assigned_user_id_users`) with `ON DELETE SET NULL`: deleting a user keeps their tasks and unassigns them. |
 | `due_date`         | `date`                     | Optional. A calendar date with no time.                                      |
 | `created_at`       | `timestamp with time zone` | Required. Set by the database to `now()` on insert.                         |
-| `updated_at`       | `timestamp with time zone` | Required. Set to `now()` on insert, and updated by the application on every change. |
+| `updated_at`       | `timestamp with time zone` | Required. Set to `now()` on insert. On update, the `tasks_set_updated_at` trigger sets it to `now()` whenever a value actually changes. |
 
-Indexes: `ix_tasks_assigned_user_id` (PostgreSQL does not index foreign keys automatically, and deleting a user must find their tasks), plus `ix_tasks_status` and `ix_tasks_priority` for filtering.
+Indexes: `ix_tasks_assigned_user_id` (PostgreSQL does not index foreign keys automatically, and deleting a user must find their tasks; it also serves the `assigned_user_id` filter), plus `ix_tasks_status` and `ix_tasks_priority` for the other filters.
+
+The trigger lives in the database rather than in the ORM, so it covers every write. That includes the rows `ON DELETE SET NULL` changes, which never pass through the application. Its `WHEN (OLD.* IS DISTINCT FROM NEW.*)` condition skips updates that change nothing. It also overrides any `updated_at` a client tries to set.
 
 These rules are enforced by PostgreSQL itself, not only by the application. Constraint names follow the naming convention in [`app/db/base.py`](app/db/base.py).
 
@@ -269,6 +290,7 @@ New migration files are linted and formatted with Ruff automatically. Review eve
 
 - A renamed column appears as a drop plus an add, which would lose data.
 - PostgreSQL enum types: `drop_table` does not drop them, so downgrades must drop them explicitly (see the tasks migration). Adding a value to an enum is not detected at all and needs a hand-written migration (`ALTER TYPE ... ADD VALUE`). A test compares the database enum values with the Python enums to catch this.
+- Functions and triggers are invisible to `alembic check`. The `updated_at` trigger migration is hand-written, and tests check its behaviour and that downgrading removes it.
 
 ## Tests
 
@@ -284,12 +306,12 @@ The test session applies all migrations to the test database before the first te
 The migration tests also:
 
 - check that the models and migrations match, like `alembic check`
-- downgrade to an empty schema (no tables except `alembic_version`, no enum types), then upgrade, downgrade and re-upgrade every migration one at a time, all inside a transaction that is rolled back
+- downgrade to an empty schema (no tables except `alembic_version`, no enum types, no functions), then upgrade, downgrade and re-upgrade every migration one at a time, all inside a transaction that is rolled back, and check that the trigger exists afterwards
 
 Tests are organised as:
 
 - `tests/api/`: HTTP tests through FastAPI's `TestClient`
-- `tests/db/`: tests against the PostgreSQL test database: connection, constraints and enum values, defaults, foreign keys, indexes, test isolation and migrations
+- `tests/db/`: tests against the PostgreSQL test database: connection, constraints and enum values, defaults, foreign keys, indexes, triggers, test isolation and migrations
 - `tests/unit/`: tests that need no database, including request schema validation
 
 Warnings are treated as errors, so deprecated API usage fails the test run.

@@ -304,6 +304,181 @@ class TestListTasks:
         assert response.json()["detail"][0]["loc"] == ["query", *params]
 
 
+@pytest.fixture
+def filter_data(create_task: CreateTask, create_user: CreateUser) -> dict[str, int]:
+    """Five tasks covering every filter, keyed by name, plus the two user ids."""
+    ann, ben = create_user(name="Ann"), create_user(name="Ben")
+    rows = {
+        "t1": (TaskStatus.PENDING, TaskPriority.LOW, ann.id),
+        "t2": (TaskStatus.PENDING, TaskPriority.HIGH, ben.id),
+        "t3": (TaskStatus.IN_PROGRESS, TaskPriority.HIGH, ann.id),
+        "t4": (TaskStatus.COMPLETED, TaskPriority.MEDIUM, None),
+        "t5": (TaskStatus.PENDING, TaskPriority.HIGH, ann.id),
+    }
+    ids = {
+        name: create_task(
+            title=name, status=status, priority=priority, assigned_user_id=user_id
+        ).id
+        for name, (status, priority, user_id) in rows.items()
+    }
+    return {**ids, "ann": ann.id, "ben": ben.id}
+
+
+class TestFilterTasks:
+    def titles(self, response_json: list[dict[str, object]]) -> list[object]:
+        return [task["title"] for task in response_json]
+
+    @pytest.mark.parametrize(
+        ("status", "expected"),
+        [
+            ("PENDING", ["t1", "t2", "t5"]),
+            ("IN_PROGRESS", ["t3"]),
+            ("COMPLETED", ["t4"]),
+        ],
+    )
+    def test_filters_by_status(
+        self,
+        client: TestClient,
+        filter_data: dict[str, int],
+        status: str,
+        expected: list[str],
+    ) -> None:
+        response = client.get(TASKS_URL, params={"status": status})
+
+        assert response.status_code == 200
+        assert self.titles(response.json()) == expected
+        assert {task["status"] for task in response.json()} == {status}
+
+    @pytest.mark.parametrize(
+        ("priority", "expected"),
+        [("LOW", ["t1"]), ("MEDIUM", ["t4"]), ("HIGH", ["t2", "t3", "t5"])],
+    )
+    def test_filters_by_priority(
+        self,
+        client: TestClient,
+        filter_data: dict[str, int],
+        priority: str,
+        expected: list[str],
+    ) -> None:
+        response = client.get(TASKS_URL, params={"priority": priority})
+
+        assert response.status_code == 200
+        assert self.titles(response.json()) == expected
+
+    @pytest.mark.parametrize(
+        ("user", "expected"), [("ann", ["t1", "t3", "t5"]), ("ben", ["t2"])]
+    )
+    def test_filters_by_assigned_user(
+        self,
+        client: TestClient,
+        filter_data: dict[str, int],
+        user: str,
+        expected: list[str],
+    ) -> None:
+        response = client.get(TASKS_URL, params={"assigned_user_id": filter_data[user]})
+
+        assert response.status_code == 200
+        assert self.titles(response.json()) == expected
+        assert {task["assigned_user_id"] for task in response.json()} == {
+            filter_data[user]
+        }
+
+    def test_combines_status_and_priority(
+        self, client: TestClient, filter_data: dict[str, int]
+    ) -> None:
+        response = client.get(
+            TASKS_URL, params={"status": "PENDING", "priority": "HIGH"}
+        )
+
+        assert response.status_code == 200
+        assert self.titles(response.json()) == ["t2", "t5"]
+
+    def test_combines_status_and_assigned_user(
+        self, client: TestClient, filter_data: dict[str, int]
+    ) -> None:
+        response = client.get(
+            TASKS_URL,
+            params={"status": "PENDING", "assigned_user_id": filter_data["ann"]},
+        )
+
+        assert response.status_code == 200
+        assert self.titles(response.json()) == ["t1", "t5"]
+
+    def test_combines_all_three_filters(
+        self, client: TestClient, filter_data: dict[str, int]
+    ) -> None:
+        response = client.get(
+            TASKS_URL,
+            params={
+                "status": "PENDING",
+                "priority": "HIGH",
+                "assigned_user_id": filter_data["ann"],
+            },
+        )
+
+        assert response.status_code == 200
+        assert self.titles(response.json()) == ["t5"]
+        assert response.json()[0]["id"] == filter_data["t5"]
+
+    def test_filters_apply_before_pagination(
+        self, client: TestClient, filter_data: dict[str, int]
+    ) -> None:
+        response = client.get(
+            TASKS_URL, params={"status": "PENDING", "limit": 2, "offset": 1}
+        )
+
+        assert response.status_code == 200
+        assert self.titles(response.json()) == ["t2", "t5"]
+
+    def test_no_matches_returns_empty_list(
+        self, client: TestClient, filter_data: dict[str, int]
+    ) -> None:
+        response = client.get(
+            TASKS_URL,
+            params={"status": "COMPLETED", "assigned_user_id": filter_data["ann"]},
+        )
+
+        assert response.status_code == 200
+        assert response.json() == []
+
+    def test_unknown_assigned_user_returns_empty_list(
+        self, client: TestClient, filter_data: dict[str, int]
+    ) -> None:
+        response = client.get(TASKS_URL, params={"assigned_user_id": 999})
+
+        assert response.status_code == 200
+        assert response.json() == []
+
+    def test_without_filters_returns_every_task(
+        self, client: TestClient, filter_data: dict[str, int]
+    ) -> None:
+        response = client.get(TASKS_URL)
+
+        assert response.status_code == 200
+        assert self.titles(response.json()) == ["t1", "t2", "t3", "t4", "t5"]
+
+    @pytest.mark.parametrize(
+        "params",
+        [
+            {"status": "DONE"},
+            {"status": "pending"},
+            {"status": ""},
+            {"priority": "URGENT"},
+            {"priority": "high"},
+            {"assigned_user_id": "abc"},
+            {"assigned_user_id": 0},
+            {"assigned_user_id": 2**31},
+        ],
+    )
+    def test_invalid_filter_returns_422(
+        self, client: TestClient, params: dict[str, object]
+    ) -> None:
+        response = client.get(TASKS_URL, params=params)
+
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"] == ["query", *params]
+
+
 class TestGetTask:
     def test_returns_task(
         self, client: TestClient, create_task: CreateTask, create_user: CreateUser

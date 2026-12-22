@@ -1,6 +1,6 @@
 from alembic import command
 from alembic.script import ScriptDirectory
-from sqlalchemy import Engine, inspect
+from sqlalchemy import Engine, inspect, text
 
 from app.db.base import Base
 from tests.alembic_helpers import alembic_config
@@ -26,6 +26,15 @@ def test_each_migration_upgrades_and_downgrades_cleanly(engine: Engine) -> None:
         command.downgrade(config, "base")
         assert inspect(connection).get_table_names() == ["alembic_version"]
         assert inspect(connection).get_enums() == []
+        # Alembic cannot see functions or triggers, so check them directly.
+        functions = connection.scalars(
+            text(
+                "SELECT proname FROM pg_proc "
+                "JOIN pg_namespace ON pg_namespace.oid = pronamespace "
+                "WHERE nspname = 'public'"
+            )
+        ).all()
+        assert functions == []
 
         # Downgrading and upgrading each step again catches a downgrade that
         # leaves something behind, which would make the second upgrade fail.
@@ -38,4 +47,8 @@ def test_each_migration_upgrades_and_downgrades_cleanly(engine: Engine) -> None:
             "alembic_version",
             *model_tables,
         }
+        triggers = connection.scalars(
+            text("SELECT tgname FROM pg_trigger WHERE NOT tgisinternal")
+        ).all()
+        assert triggers == ["tasks_set_updated_at"]
         transaction.rollback()

@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.crud.errors import violates
-from app.models import Task
+from app.models import Task, TaskPriority, TaskStatus
 from app.schemas.task import TaskCreate, TaskUpdate
 
 # Name given by the naming convention in app/db/base.py.
@@ -38,8 +38,24 @@ def create_task(db: Session, data: TaskCreate) -> Task:
     return task
 
 
-def list_tasks(db: Session, *, limit: int, offset: int) -> Sequence[Task]:
-    query = select(Task).order_by(Task.id).limit(limit).offset(offset)
+def list_tasks(
+    db: Session,
+    *,
+    limit: int,
+    offset: int,
+    status: TaskStatus | None = None,
+    priority: TaskPriority | None = None,
+    assigned_user_id: int | None = None,
+) -> Sequence[Task]:
+    """Tasks matching every filter given, ordered by id. None means "any"."""
+    query = select(Task)
+    if status is not None:
+        query = query.where(Task.status == status)
+    if priority is not None:
+        query = query.where(Task.priority == priority)
+    if assigned_user_id is not None:
+        query = query.where(Task.assigned_user_id == assigned_user_id)
+    query = query.order_by(Task.id).limit(limit).offset(offset)
     return db.scalars(query).all()
 
 

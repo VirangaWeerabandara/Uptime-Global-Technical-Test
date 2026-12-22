@@ -1,11 +1,12 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.dependencies import DbSession
 from app.api.params import DEFAULT_LIMIT, Limit, Offset, ResourceId
 from app.crud import tasks as crud
-from app.models import Task
+from app.db.base import MAX_INTEGER_ID
+from app.models import Task, TaskPriority, TaskStatus
 from app.schemas.task import TaskAssignment, TaskCreate, TaskResponse, TaskUpdate
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
@@ -36,9 +37,29 @@ def create_task(data: TaskCreate, db: DbSession) -> TaskResponse:
 
 @router.get("")
 def list_tasks(
-    db: DbSession, limit: Limit = DEFAULT_LIMIT, offset: Offset = 0
+    db: DbSession,
+    limit: Limit = DEFAULT_LIMIT,
+    offset: Offset = 0,
+    # Aliased so the parameter does not shadow fastapi.status in this module.
+    task_status: Annotated[
+        TaskStatus | None, Query(alias="status", description="Only this status.")
+    ] = None,
+    priority: Annotated[
+        TaskPriority | None, Query(description="Only this priority.")
+    ] = None,
+    assigned_user_id: Annotated[
+        int | None,
+        Query(ge=1, le=MAX_INTEGER_ID, description="Only tasks assigned to this user."),
+    ] = None,
 ) -> list[TaskResponse]:
-    tasks = crud.list_tasks(db, limit=limit, offset=offset)
+    tasks = crud.list_tasks(
+        db,
+        limit=limit,
+        offset=offset,
+        status=task_status,
+        priority=priority,
+        assigned_user_id=assigned_user_id,
+    )
     return [TaskResponse.model_validate(task) for task in tasks]
 
 
