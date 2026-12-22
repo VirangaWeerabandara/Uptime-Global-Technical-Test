@@ -5,7 +5,9 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.crud import users as users_crud
 from app.models import User
+from app.schemas.user import UserCreate
 
 
 def database_error(exc_info: pytest.ExceptionInfo[IntegrityError]) -> psycopg.Error:
@@ -69,4 +71,18 @@ def test_required_columns_reject_null(db_session: Session, column: str) -> None:
     error = database_error(exc_info)
     assert isinstance(error, errors.NotNullViolation)
     assert error.diag.column_name == column
+    assert user_count(db_session) == 0
+
+
+def test_other_integrity_errors_are_not_reported_as_duplicate_emails(
+    db_session: Session,
+) -> None:
+    # model_construct skips validation, so the blank name reaches the database.
+    data = UserCreate.model_construct(name="   ", email="ada@example.com")
+
+    with pytest.raises(IntegrityError) as exc_info:
+        users_crud.create_user(db_session, data)
+
+    assert isinstance(database_error(exc_info), errors.CheckViolation)
+    # The session was rolled back and is still usable.
     assert user_count(db_session) == 0

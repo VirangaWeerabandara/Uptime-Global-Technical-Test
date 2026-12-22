@@ -1,15 +1,17 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import pytest
 from alembic import command
 from fastapi.testclient import TestClient
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import Engine, create_engine, make_url, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 import app.models  # noqa: F401  (registers every model on Base.metadata)
 from app.db.base import Base
+from app.db.session import get_db
 from app.main import create_app
+from app.models import User
 from tests.alembic_helpers import PROJECT_ROOT, alembic_config
 
 
@@ -60,6 +62,37 @@ def db_session(engine: Engine) -> Iterator[Session]:
 
 
 @pytest.fixture
-def client() -> Iterator[TestClient]:
-    with TestClient(create_app()) as test_client:
+def client(engine: Engine, db_session: Session) -> Iterator[TestClient]:
+    """Test client whose requests use the test database.
+
+    Depends on db_session so every table is emptied after the test.
+    """
+    test_sessions = sessionmaker(bind=engine)
+
+    def get_test_db() -> Iterator[Session]:
+        with test_sessions() as session:
+            yield session
+
+    app = create_app()
+    app.dependency_overrides[get_db] = get_test_db
+    with TestClient(app) as test_client:
         yield test_client
+
+
+@pytest.fixture
+def create_user(db_session: Session) -> Callable[..., User]:
+    """Insert a user directly in the database, bypassing the API."""
+    count = 0
+
+    def _create_user(name: str | None = None, email: str | None = None) -> User:
+        nonlocal count
+        count += 1
+        user = User(
+            name=name or f"User {count}",
+            email=email or f"user{count}@example.com",
+        )
+        db_session.add(user)
+        db_session.commit()
+        return user
+
+    return _create_user

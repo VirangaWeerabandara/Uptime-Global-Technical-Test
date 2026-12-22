@@ -2,7 +2,7 @@
 
 A REST API for managing users and tasks, built with FastAPI and PostgreSQL.
 
-> **Status:** the `users` table and its migration exist, but there are no user or task endpoints yet. The API currently exposes only a health check. User endpoints and tasks are added in later steps.
+> **Status:** user endpoints are implemented. Tasks are added in later steps.
 
 ## Requirements
 
@@ -64,15 +64,77 @@ The API listens on http://127.0.0.1:8000. Interactive docs are at http://127.0.0
 
 ## Endpoints
 
-| Method | Path      | Description    | Success response       |
-| ------ | --------- | -------------- | ---------------------- |
-| GET    | `/health` | Liveness check | `200 {"status": "ok"}` |
+All request and response bodies are JSON. Resource endpoints are under `/api/v1`; `/health` is not.
 
-```bash
-curl http://127.0.0.1:8000/health
+| Method | Path                  | Description                         | Success |
+| ------ | --------------------- | ----------------------------------- | ------- |
+| GET    | `/health`             | Liveness check                      | 200     |
+| POST   | `/api/v1/users`       | Create a user                       | 201     |
+| GET    | `/api/v1/users`       | List users (`limit`, `offset`)      | 200     |
+| GET    | `/api/v1/users/{id}`  | Get one user                        | 200     |
+| PATCH  | `/api/v1/users/{id}`  | Update the fields sent              | 200     |
+| DELETE | `/api/v1/users/{id}`  | Delete a user                       | 204     |
+
+`/health` returns `{"status": "ok"}` and reports only that the process is up. It does not check the database.
+
+### Users
+
+A user looks like this:
+
+```json
+{
+  "id": 1,
+  "name": "Ada Lovelace",
+  "email": "ada@example.com",
+  "created_at": "2026-12-22T10:39:20.202850Z"
+}
 ```
 
-`/health` reports only that the process is up. It does not check the database.
+Rules:
+
+- `name` is required on create. Surrounding whitespace is trimmed, and the result must be 1 to 100 characters.
+- `email` is required on create and must be a valid address of at most 254 characters. It is stored in lowercase.
+- Emails are unique regardless of letter case. A duplicate returns `409`, including when two requests race, because the database's unique constraint decides.
+- `id` and `created_at` are set by the server. Sending them, or any other unknown field, returns `422`.
+- `PATCH` changes only the fields in the body; `{}` changes nothing. `null` is rejected for `name` and `email`.
+
+Examples:
+
+```bash
+# Create
+curl -X POST http://127.0.0.1:8000/api/v1/users \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "Ada Lovelace", "email": "ada@example.com"}'
+
+# List, second page of 10
+curl 'http://127.0.0.1:8000/api/v1/users?limit=10&offset=10'
+
+# Get, update, delete
+curl http://127.0.0.1:8000/api/v1/users/1
+curl -X PATCH http://127.0.0.1:8000/api/v1/users/1 \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "Ada King"}'
+curl -X DELETE http://127.0.0.1:8000/api/v1/users/1
+```
+
+### Pagination
+
+List endpoints return a JSON array, ordered by `id` so pages are stable.
+
+| Parameter | Default | Allowed     |
+| --------- | ------- | ----------- |
+| `limit`   | 20      | 1 to 100    |
+| `offset`  | 0       | 0 or more   |
+
+### Errors
+
+| Status | When                                                                 | Body                                                      |
+| ------ | -------------------------------------------------------------------- | --------------------------------------------------------- |
+| 404    | The user does not exist                                              | `{"detail": "User 999 not found"}`                        |
+| 409    | The email is already used by another user                            | `{"detail": "A user with this email already exists"}`     |
+| 422    | Invalid body, unknown field, invalid query parameter or invalid ID   | FastAPI's validation format: `{"detail": [{"loc": [...], "msg": "...", "type": "..."}]}` |
+
+IDs in the path must be integers from 1 to 2147483647, the range of the database's `integer` column.
 
 ## Data model
 
@@ -121,7 +183,7 @@ Tests are organised as:
 
 - `tests/api/`: HTTP tests through FastAPI's `TestClient`
 - `tests/db/`: tests against the PostgreSQL test database: connection, constraints, defaults, test isolation and migrations
-- `tests/unit/`: tests that need no database
+- `tests/unit/`: tests that need no database, including request schema validation
 
 Warnings are treated as errors, so deprecated API usage fails the test run.
 
@@ -161,14 +223,19 @@ app/
   db/base.py              # SQLAlchemy declarative base and constraint naming
   db/session.py           # engine and per-request session dependency
   models/                 # SQLAlchemy models
-  api/                    # route handlers
+  api/
+    health.py             # GET /health
+    v1/                   # /api/v1 routers, one module per resource
+    dependencies.py       # shared FastAPI dependencies (database session)
+    params.py             # shared path and query parameters (IDs, pagination)
+  crud/                   # database queries and writes, one module per resource
   schemas/                # Pydantic request and response models
 migrations/               # Alembic environment
   versions/               # migration scripts
 docker/postgres/init/     # scripts run when the database volume is created
 docker-compose.yml        # local PostgreSQL
 tests/
-  conftest.py             # test database, migrations, cleanup and client fixtures
+  conftest.py             # test database, migrations, cleanup, client and data fixtures
   alembic_helpers.py      # runs Alembic commands on a test connection
   api/                    # endpoint tests
   db/                     # database tests
