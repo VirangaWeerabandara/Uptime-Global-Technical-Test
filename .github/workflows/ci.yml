@@ -20,6 +20,27 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
+    services:
+      postgres:
+        # Same major version as docker-compose.yml.
+        image: postgres:18-alpine
+        # Throwaway credentials that exist only inside this job.
+        env:
+          POSTGRES_USER: ci_user
+          POSTGRES_PASSWORD: ci_password
+          POSTGRES_DB: taskdb
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci_user -d taskdb"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql+psycopg://ci_user:ci_password@localhost:5432/taskdb
+      TEST_DATABASE_URL: postgresql+psycopg://ci_user:ci_password@localhost:5432/taskdb_test
+
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -43,6 +64,12 @@ jobs:
 
       - name: Check formatting
         run: ruff format --check .
+
+      - name: Create test database
+        run: docker exec ${{ job.services.postgres.id }} createdb -U ci_user taskdb_test
+
+      - name: Run migrations
+        run: alembic upgrade head
 
       - name: Run tests with coverage
         run: pytest --cov

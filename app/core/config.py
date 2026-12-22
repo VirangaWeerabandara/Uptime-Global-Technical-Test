@@ -11,6 +11,8 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "Task Management API"
+    # No default: starting against the wrong database is worse than failing fast.
+    database_url: str
 
 
 @lru_cache
