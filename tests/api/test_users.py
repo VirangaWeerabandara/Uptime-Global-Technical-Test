@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models import Task, User
+from tests.conftest import RaceWithDelete
 
 USERS_URL = "/api/v1/users"
 CreateUser = Callable[..., User]
@@ -19,6 +20,12 @@ def fetch_user(db_session: Session, user_id: int) -> User | None:
     # The API writes through its own sessions; drop cached objects first.
     db_session.expire_all()
     return db_session.get(User, user_id)
+
+
+def stored_user_json(db_session: Session, user_id: int) -> dict[str, object]:
+    stored = fetch_user(db_session, user_id)
+    assert stored is not None
+    return user_json(stored)
 
 
 def user_count(db_session: Session) -> int:
@@ -133,13 +140,17 @@ class TestCreateUser:
         assert response.json()["detail"][0]["loc"] == ["body", "email"]
         assert user_count(db_session) == 0
 
-    def test_email_of_maximum_length_is_accepted(self, client: TestClient) -> None:
+    def test_email_of_maximum_length_is_accepted(
+        self, client: TestClient, db_session: Session
+    ) -> None:
         email = email_of_length(254)
 
         response = client.post(USERS_URL, json={"name": "Ada", "email": email})
 
         assert response.status_code == 201
-        assert response.json()["email"] == email
+        body = response.json()
+        assert body["email"] == email
+        assert stored_user_json(db_session, body["id"]) == body
 
     def test_too_long_email_returns_422(
         self, client: TestClient, db_session: Session
@@ -273,6 +284,21 @@ class TestListUsers:
         assert response.status_code == 422
         assert response.json()["detail"][0]["loc"] == ["query", *params]
 
+    @pytest.mark.parametrize(
+        "params", [{"limt": 1}, {"page": 2}, {"status": "PENDING"}]
+    )
+    def test_unknown_query_parameter_returns_422(
+        self, client: TestClient, create_user: CreateUser, params: dict[str, object]
+    ) -> None:
+        create_user()
+
+        response = client.get(USERS_URL, params=params)
+
+        assert response.status_code == 422
+        error = response.json()["detail"][0]
+        assert error["type"] == "extra_forbidden"
+        assert error["loc"] == ["query", *params]
+
 
 class TestGetUser:
     def test_returns_user(self, client: TestClient, create_user: CreateUser) -> None:
@@ -345,16 +371,37 @@ class TestUpdateUser:
         assert user_json(stored) == before
 
     def test_keeping_own_email_is_allowed(
-        self, client: TestClient, create_user: CreateUser
+        self, client: TestClient, db_session: Session, create_user: CreateUser
     ) -> None:
         user = create_user(email="ada@example.com")
+        before = user_json(user)
 
         response = client.patch(
             f"{USERS_URL}/{user.id}", json={"email": "ADA@example.com"}
         )
 
         assert response.status_code == 200
-        assert response.json()["email"] == "ada@example.com"
+        assert response.json() == before
+        assert stored_user_json(db_session, user.id) == before
+
+    def test_user_deleted_during_the_update_returns_404(
+        self,
+        client: TestClient,
+        db_session: Session,
+        create_user: CreateUser,
+        race_with_delete: RaceWithDelete,
+    ) -> None:
+        user = create_user()
+
+        response = race_with_delete(
+            User,
+            user.id,
+            lambda: client.patch(f"{USERS_URL}/{user.id}", json={"name": "New"}),
+        )
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": f"User {user.id} not found"}
+        assert fetch_user(db_session, user.id) is None
 
     def test_missing_user_returns_404(self, client: TestClient) -> None:
         response = client.patch(f"{USERS_URL}/999", json={"name": "Ada"})
@@ -459,6 +506,23 @@ class TestDeleteUser:
 
         assert response.status_code == 404
         assert response.json() == {"detail": "User 999 not found"}
+
+    def test_user_deleted_concurrently_returns_404(
+        self,
+        client: TestClient,
+        db_session: Session,
+        create_user: CreateUser,
+        race_with_delete: RaceWithDelete,
+    ) -> None:
+        user = create_user()
+
+        response = race_with_delete(
+            User, user.id, lambda: client.delete(f"{USERS_URL}/{user.id}")
+        )
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": f"User {user.id} not found"}
+        assert fetch_user(db_session, user.id) is None
 
     def test_deleting_twice_returns_404(
         self, client: TestClient, create_user: CreateUser

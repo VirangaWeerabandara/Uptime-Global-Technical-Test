@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Task, TaskPriority, TaskStatus, User
 from app.schemas.task import utc_today
+from tests.conftest import RaceWithDelete
 
 TASKS_URL = "/api/v1/tasks"
 CreateUser = Callable[..., User]
@@ -20,6 +21,12 @@ def fetch_task(db_session: Session, task_id: int) -> Task | None:
     # The API writes through its own sessions; drop cached objects first.
     db_session.expire_all()
     return db_session.get(Task, task_id)
+
+
+def stored_task_json(db_session: Session, task_id: int) -> dict[str, object]:
+    stored = fetch_task(db_session, task_id)
+    assert stored is not None
+    return task_json(stored)
 
 
 def task_count(db_session: Session) -> int:
@@ -95,14 +102,19 @@ class TestCreateTask:
         assert stored is not None
         assert task_json(stored) == body
 
-    def test_trims_title(self, client: TestClient) -> None:
+    def test_trims_title(self, client: TestClient, db_session: Session) -> None:
         response = client.post(TASKS_URL, json={"title": "  Write report \n"})
 
         assert response.status_code == 201
-        assert response.json()["title"] == "Write report"
+        body = response.json()
+        assert body["title"] == "Write report"
+        assert stored_task_json(db_session, body["id"]) == body
 
     def test_accepts_due_date_of_today_in_utc(
-        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+        self,
+        client: TestClient,
+        db_session: Session,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setattr("app.schemas.task.utc_today", lambda: date(2030, 6, 15))
 
@@ -111,7 +123,9 @@ class TestCreateTask:
         )
 
         assert response.status_code == 201
-        assert response.json()["due_date"] == "2030-06-15"
+        body = response.json()
+        assert body["due_date"] == "2030-06-15"
+        assert stored_task_json(db_session, body["id"]) == body
 
     def test_rejects_due_date_before_today_in_utc(
         self,
@@ -478,6 +492,36 @@ class TestFilterTasks:
         assert response.status_code == 422
         assert response.json()["detail"][0]["loc"] == ["query", *params]
 
+    @pytest.mark.parametrize(
+        "params",
+        [
+            {"stauts": "PENDING"},
+            {"Status": "PENDING"},
+            {"assigned_user": 1},
+            {"page": 2},
+        ],
+    )
+    def test_unknown_query_parameter_returns_422(
+        self, client: TestClient, filter_data: dict[str, int], params: dict[str, object]
+    ) -> None:
+        # Ignoring a misspelt filter would return every task instead.
+        response = client.get(TASKS_URL, params=params)
+
+        assert response.status_code == 422
+        error = response.json()["detail"][0]
+        assert error["type"] == "extra_forbidden"
+        assert error["loc"] == ["query", *params]
+
+    def test_unknown_query_parameter_is_rejected_alongside_valid_ones(
+        self, client: TestClient, filter_data: dict[str, int]
+    ) -> None:
+        response = client.get(
+            TASKS_URL, params={"status": "PENDING", "prioirty": "HIGH"}
+        )
+
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"] == ["query", "prioirty"]
+
 
 class TestGetTask:
     def test_returns_task(
@@ -530,7 +574,7 @@ class TestUpdateTask:
         assert task_json(stored) == body
 
     def test_changes_updated_at_but_not_created_at(
-        self, client: TestClient, create_task: CreateTask
+        self, client: TestClient, db_session: Session, create_task: CreateTask
     ) -> None:
         task = create_task()
         before = task_json(task)
@@ -543,6 +587,7 @@ class TestUpdateTask:
         assert datetime.fromisoformat(body["updated_at"]) > datetime.fromisoformat(
             str(before["updated_at"])
         )
+        assert stored_task_json(db_session, task.id) == body
 
     def test_overdue_task_stays_editable(
         self, client: TestClient, db_session: Session, create_task: CreateTask
@@ -641,7 +686,7 @@ class TestUpdateTask:
         assert task_json(stored) == before
 
     def test_repeating_current_values_does_not_change_updated_at(
-        self, client: TestClient, create_task: CreateTask
+        self, client: TestClient, db_session: Session, create_task: CreateTask
     ) -> None:
         task = create_task(title="Write report", priority=TaskPriority.HIGH)
         before = task_json(task)
@@ -653,6 +698,26 @@ class TestUpdateTask:
 
         assert response.status_code == 200
         assert response.json() == before
+        assert stored_task_json(db_session, task.id) == before
+
+    def test_task_deleted_during_the_update_returns_404(
+        self,
+        client: TestClient,
+        db_session: Session,
+        create_task: CreateTask,
+        race_with_delete: RaceWithDelete,
+    ) -> None:
+        task = create_task()
+
+        response = race_with_delete(
+            Task,
+            task.id,
+            lambda: client.patch(f"{TASKS_URL}/{task.id}", json={"title": "New"}),
+        )
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": f"Task {task.id} not found"}
+        assert fetch_task(db_session, task.id) is None
 
     def test_missing_task_returns_404(self, client: TestClient) -> None:
         response = client.patch(f"{TASKS_URL}/999", json={"title": "Renamed"})
@@ -787,7 +852,7 @@ class TestAssignTask:
         assert db_session.get(User, user.id) is not None
 
     def test_unassigning_an_unassigned_task_is_allowed(
-        self, client: TestClient, create_task: CreateTask
+        self, client: TestClient, db_session: Session, create_task: CreateTask
     ) -> None:
         task = create_task()
         before = task_json(task)
@@ -796,9 +861,14 @@ class TestAssignTask:
 
         assert response.status_code == 200
         assert response.json() == before
+        assert stored_task_json(db_session, task.id) == before
 
     def test_overdue_task_can_be_assigned(
-        self, client: TestClient, create_task: CreateTask, create_user: CreateUser
+        self,
+        client: TestClient,
+        db_session: Session,
+        create_task: CreateTask,
+        create_user: CreateUser,
     ) -> None:
         task = create_task(due_date=date(2000, 1, 1))
         user = create_user()
@@ -806,8 +876,10 @@ class TestAssignTask:
         response = client.put(self.assignee_url(task.id), json={"user_id": user.id})
 
         assert response.status_code == 200
-        assert response.json()["assigned_user_id"] == user.id
-        assert response.json()["due_date"] == PAST_DATE
+        body = response.json()
+        assert body["assigned_user_id"] == user.id
+        assert body["due_date"] == PAST_DATE
+        assert stored_task_json(db_session, task.id) == body
 
     def test_missing_task_returns_404(
         self, client: TestClient, create_user: CreateUser
@@ -818,6 +890,51 @@ class TestAssignTask:
 
         assert response.status_code == 404
         assert response.json() == {"detail": "Task 999 not found"}
+
+    def test_task_deleted_during_assignment_returns_404(
+        self,
+        client: TestClient,
+        db_session: Session,
+        create_task: CreateTask,
+        create_user: CreateUser,
+        race_with_delete: RaceWithDelete,
+    ) -> None:
+        task = create_task()
+        user = create_user()
+
+        response = race_with_delete(
+            Task,
+            task.id,
+            lambda: client.put(self.assignee_url(task.id), json={"user_id": user.id}),
+        )
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": f"Task {task.id} not found"}
+        assert fetch_task(db_session, task.id) is None
+
+    def test_user_deleted_during_assignment_returns_404(
+        self,
+        client: TestClient,
+        db_session: Session,
+        create_task: CreateTask,
+        create_user: CreateUser,
+        race_with_delete: RaceWithDelete,
+    ) -> None:
+        task = create_task()
+        before = task_json(task)
+        user = create_user()
+
+        response = race_with_delete(
+            User,
+            user.id,
+            lambda: client.put(self.assignee_url(task.id), json={"user_id": user.id}),
+        )
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": f"User {user.id} not found"}
+        stored = fetch_task(db_session, task.id)
+        assert stored is not None
+        assert task_json(stored) == before
 
     def test_missing_user_returns_404(
         self,
@@ -854,29 +971,42 @@ class TestAssignTask:
         assert task_json(stored) == before
 
     def test_missing_body_returns_422(
-        self, client: TestClient, create_task: CreateTask
+        self, client: TestClient, db_session: Session, create_task: CreateTask
     ) -> None:
         task = create_task()
+        before = task_json(task)
 
         response = client.put(self.assignee_url(task.id))
 
         assert response.status_code == 422
+        assert stored_task_json(db_session, task.id) == before
 
     @pytest.mark.parametrize("user_id", ["1", True, 1.5, 0, -1, 2**31])
     def test_invalid_user_id_returns_422(
-        self, client: TestClient, create_task: CreateTask, user_id: object
+        self,
+        client: TestClient,
+        db_session: Session,
+        create_task: CreateTask,
+        user_id: object,
     ) -> None:
         task = create_task()
+        before = task_json(task)
 
         response = client.put(self.assignee_url(task.id), json={"user_id": user_id})
 
         assert response.status_code == 422
         assert response.json()["detail"][0]["loc"] == ["body", "user_id"]
+        assert stored_task_json(db_session, task.id) == before
 
     def test_unknown_field_returns_422(
-        self, client: TestClient, create_task: CreateTask, create_user: CreateUser
+        self,
+        client: TestClient,
+        db_session: Session,
+        create_task: CreateTask,
+        create_user: CreateUser,
     ) -> None:
         task = create_task()
+        before = task_json(task)
         user = create_user()
 
         response = client.put(
@@ -885,6 +1015,7 @@ class TestAssignTask:
 
         assert response.status_code == 422
         assert response.json()["detail"][0]["type"] == "extra_forbidden"
+        assert stored_task_json(db_session, task.id) == before
 
 
 class TestDeleteTask:
@@ -921,3 +1052,20 @@ class TestDeleteTask:
 
         assert response.status_code == 404
         assert response.json() == {"detail": "Task 999 not found"}
+
+    def test_task_deleted_concurrently_returns_404(
+        self,
+        client: TestClient,
+        db_session: Session,
+        create_task: CreateTask,
+        race_with_delete: RaceWithDelete,
+    ) -> None:
+        task = create_task()
+
+        response = race_with_delete(
+            Task, task.id, lambda: client.delete(f"{TASKS_URL}/{task.id}")
+        )
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": f"Task {task.id} not found"}
+        assert fetch_task(db_session, task.id) is None

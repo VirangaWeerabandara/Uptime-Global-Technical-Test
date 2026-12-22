@@ -1,9 +1,10 @@
 from collections.abc import Sequence
 
 from psycopg import errors
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.crud.errors import violates
 from app.models import Task, TaskPriority, TaskStatus
@@ -13,18 +14,31 @@ from app.schemas.task import TaskCreate, TaskUpdate
 ASSIGNED_USER_FOREIGN_KEY = "fk_tasks_assigned_user_id_users"
 
 
+class TaskNotFoundError(Exception):
+    def __init__(self, task_id: int) -> None:
+        super().__init__(f"Task {task_id} not found")
+        self.task_id = task_id
+
+
 class AssignedUserNotFoundError(Exception):
     def __init__(self, user_id: int | None) -> None:
         super().__init__(f"User {user_id} not found")
         self.user_id = user_id
 
 
-def _commit(db: Session, assigned_user_id: int | None) -> None:
-    # The foreign key is the user check: no separate lookup that a concurrent
-    # user delete could invalidate before the write.
+def _commit(db: Session, task: Task) -> None:
+    # Read before committing: a failed commit expires the instance.
+    task_id, assigned_user_id = task.id, task.assigned_user_id
     try:
         db.commit()
+    except StaleDataError as error:
+        # The UPDATE matched no row: another request deleted the task after
+        # this one loaded it.
+        db.rollback()
+        raise TaskNotFoundError(task_id) from error
     except IntegrityError as error:
+        # The foreign key is the user check: no separate lookup that a
+        # concurrent user delete could invalidate before the write.
         db.rollback()
         if violates(error, errors.ForeignKeyViolation, ASSIGNED_USER_FOREIGN_KEY):
             raise AssignedUserNotFoundError(assigned_user_id) from error
@@ -34,7 +48,7 @@ def _commit(db: Session, assigned_user_id: int | None) -> None:
 def create_task(db: Session, data: TaskCreate) -> Task:
     task = Task(**data.model_dump())
     db.add(task)
-    _commit(db, data.assigned_user_id)
+    _commit(db, task)
     return task
 
 
@@ -66,16 +80,20 @@ def get_task(db: Session, task_id: int) -> Task | None:
 def update_task(db: Session, task: Task, data: TaskUpdate) -> Task:
     for field, value in data.model_dump(exclude_unset=True).items():
         setattr(task, field, value)
-    _commit(db, task.assigned_user_id)
+    _commit(db, task)
     return task
 
 
 def assign_task(db: Session, task: Task, user_id: int | None) -> Task:
     task.assigned_user_id = user_id
-    _commit(db, user_id)
+    _commit(db, task)
     return task
 
 
-def delete_task(db: Session, task: Task) -> None:
-    db.delete(task)
+def delete_task(db: Session, task_id: int) -> None:
+    # One statement, so a concurrent delete cannot slip in between a lookup
+    # and the delete: whichever request deletes the row second matches none.
+    result = db.execute(delete(Task).where(Task.id == task_id))
+    if result.rowcount == 0:
+        raise TaskNotFoundError(task_id)
     db.commit()
