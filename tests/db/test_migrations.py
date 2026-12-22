@@ -25,6 +25,7 @@ def test_each_migration_upgrades_and_downgrades_cleanly(engine: Engine) -> None:
 
         command.downgrade(config, "base")
         assert inspect(connection).get_table_names() == ["alembic_version"]
+        assert inspect(connection).get_enums() == []
 
         # Downgrading and upgrading each step again catches a downgrade that
         # leaves something behind, which would make the second upgrade fail.

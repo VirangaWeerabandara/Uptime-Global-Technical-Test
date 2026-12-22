@@ -1,12 +1,14 @@
+from enum import StrEnum
+
 import psycopg
 import pytest
 from psycopg import errors
-from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session
 
 from app.crud import users as users_crud
-from app.models import User
+from app.models import Task, TaskPriority, TaskStatus, User
 from app.schemas.user import UserCreate
 
 
@@ -86,3 +88,59 @@ def test_other_integrity_errors_are_not_reported_as_duplicate_emails(
     assert isinstance(database_error(exc_info), errors.CheckViolation)
     # The session was rolled back and is still usable.
     assert user_count(db_session) == 0
+
+
+@pytest.mark.parametrize("title", ["", "   "])
+def test_task_title_cannot_be_blank(db_session: Session, title: str) -> None:
+    db_session.add(Task(title=title))
+    with pytest.raises(IntegrityError) as exc_info:
+        db_session.commit()
+    db_session.rollback()
+
+    error = database_error(exc_info)
+    assert isinstance(error, errors.CheckViolation)
+    assert error.diag.constraint_name == "ck_tasks_title_not_blank"
+
+
+def test_task_title_is_required(db_session: Session) -> None:
+    db_session.add(Task(title=None))
+    with pytest.raises(IntegrityError) as exc_info:
+        db_session.commit()
+    db_session.rollback()
+
+    error = database_error(exc_info)
+    assert isinstance(error, errors.NotNullViolation)
+    assert error.diag.column_name == "title"
+
+
+@pytest.mark.parametrize(
+    ("enum_type", "enum"),
+    [("task_status", TaskStatus), ("task_priority", TaskPriority)],
+)
+def test_enum_types_have_exactly_the_model_values(
+    db_session: Session, enum_type: str, enum: type[StrEnum]
+) -> None:
+    labels = db_session.scalars(
+        text(
+            "SELECT enumlabel FROM pg_enum "
+            "JOIN pg_type ON pg_type.oid = pg_enum.enumtypid "
+            "WHERE typname = :enum_type ORDER BY enumsortorder"
+        ),
+        {"enum_type": enum_type},
+    ).all()
+
+    assert labels == [member.value for member in enum]
+
+
+@pytest.mark.parametrize("column", ["status", "priority"])
+def test_task_enum_columns_reject_unknown_values(
+    db_session: Session, column: str
+) -> None:
+    with pytest.raises(DataError) as exc_info:
+        db_session.execute(
+            text(f"INSERT INTO tasks (title, {column}) VALUES ('Task', 'URGENT')")
+        )
+    db_session.rollback()
+
+    assert isinstance(exc_info.value.orig, errors.InvalidTextRepresentation)
+    assert db_session.scalar(select(func.count()).select_from(Task)) == 0
