@@ -65,6 +65,9 @@ jobs:
       - name: Check formatting
         run: ruff format --check .
 
+      - name: Type check
+        run: mypy
+
       - name: Create test database
         run: docker exec ${{ job.services.postgres.id }} createdb -U ci_user taskdb_test
 

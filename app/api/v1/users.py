@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.dependencies import DbSession
 from app.api.params import PaginationParams, ResourceId
-from app.api.responses import error_response
+from app.api.responses import Responses, error_response
 from app.crud import users as crud
 from app.models import User
 from app.schemas.user import UserCreate, UserResponse, UserUpdate
@@ -13,8 +13,8 @@ router = APIRouter(prefix="/users", tags=["users"])
 
 DUPLICATE_EMAIL_DETAIL = "A user with this email already exists"
 
-USER_NOT_FOUND = {404: error_response("The user does not exist.")}
-EMAIL_TAKEN = {409: error_response("Another user already has this email.")}
+USER_NOT_FOUND: Responses = {404: error_response("The user does not exist.")}
+EMAIL_TAKEN: Responses = {409: error_response("Another user already has this email.")}
 
 
 def user_not_found(user_id: int) -> HTTPException:

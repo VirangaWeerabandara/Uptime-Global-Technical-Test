@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,7 +13,8 @@ class Settings(BaseSettings):
 
     app_name: str = "Task Management API"
     # No default: starting against the wrong database is worse than failing fast.
-    database_url: str
+    # SecretStr keeps the password out of reprs, logs and tracebacks.
+    database_url: SecretStr
 
 
 @lru_cache
