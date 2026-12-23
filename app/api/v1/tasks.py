@@ -4,16 +4,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.dependencies import DbSession
 from app.api.params import ResourceId, TaskListParams
-from app.api.responses import error_response
+from app.api.responses import Responses, error_response
 from app.crud import tasks as crud
 from app.models import Task
 from app.schemas.task import TaskAssignment, TaskCreate, TaskResponse, TaskUpdate
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
 
-TASK_NOT_FOUND = {404: error_response("The task does not exist.")}
-USER_NOT_FOUND = {404: error_response("The assigned user does not exist.")}
-TASK_OR_USER_NOT_FOUND = {
+TASK_NOT_FOUND: Responses = {404: error_response("The task does not exist.")}
+USER_NOT_FOUND: Responses = {404: error_response("The assigned user does not exist.")}
+TASK_OR_USER_NOT_FOUND: Responses = {
     404: error_response("The task or the assigned user does not exist.")
 }
 

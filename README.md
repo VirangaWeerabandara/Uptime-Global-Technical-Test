@@ -87,7 +87,7 @@ Settings are read from environment variables, or from a `.env` file in the proje
 | Variable            | Required   | Used by        | Description                                                                 |
 | ------------------- | ---------- | -------------- | --------------------------------------------------------------------------- |
 | `APP_NAME`          | No         | App            | Title shown in the OpenAPI docs. Default `Task Management API`.             |
-| `DATABASE_URL`      | Yes        | App, Alembic   | SQLAlchemy URL, e.g. `postgresql+psycopg://user:password@localhost:5433/taskdb`. Used when running with Python. In Docker Compose, the `api` and `migrate` services build their own from the `POSTGRES_*` values, pointing at `db:5432`. |
+| `DATABASE_URL`      | Yes        | App, Alembic   | SQLAlchemy URL, e.g. `postgresql+psycopg://user:password@localhost:5433/taskdb`. Held as a secret, so the password never appears in logs or error output. Used when running with Python. In Docker Compose, the `api` and `migrate` services build their own from the `POSTGRES_*` values, pointing at `db:5432`. |
 | `TEST_DATABASE_URL` | For tests  | Test suite     | Test database URL. Its database name must end in `_test`, because tests delete data in it. |
 | `POSTGRES_USER`     | For Docker | Docker Compose | Database user created in the container.                                     |
 | `POSTGRES_PASSWORD` | For Docker | Docker Compose | Password for that user. Local development only. It goes into a URL, so avoid `@`, `:`, `/` and `#`. |
@@ -190,6 +190,7 @@ List endpoints return a JSON array, ordered by `id` so pages are stable. Both re
 | 404    | The user or task does not exist, including an unknown `assigned_user_id` | `{"detail": "User 999 not found"}` or `{"detail": "Task 999 not found"}` |
 | 409    | The email is already used by another user                                | `{"detail": "A user with this email already exists"}`                    |
 | 422    | Invalid body, unknown field, invalid or unknown query parameter, invalid ID | FastAPI's validation format: `{"detail": [{"loc": [...], "msg": "...", "type": "..."}]}` |
+| 500    | An unexpected server error                                               | `{"detail": "Internal server error"}`, with no internal details. The server log still records the full traceback. |
 
 IDs in the path must be integers from 1 to 2147483647, the range of the database's `integer` column.
 
@@ -387,19 +388,22 @@ The migration tests also:
 
 Tests are organised as:
 
-- `tests/api/`: HTTP tests for every endpoint, including requests that lose a race with a delete, and a check that the OpenAPI schema lists each endpoint's status codes
+- `tests/api/`: HTTP tests for every endpoint, including requests that lose a race with a delete, a check that the OpenAPI schema lists each endpoint's status codes, and a check that unexpected errors return JSON
 - `tests/db/`: tests against the PostgreSQL test database: connection, constraints and enum values, defaults, foreign keys, indexes, triggers, test isolation and migrations
 - `tests/unit/`: tests that need no database, including request schema validation
 
 Warnings are treated as errors, so deprecated API usage fails the test run.
 
-### Linting and formatting
+### Linting, formatting and type checking
 
 ```bash
 ruff check .                 # lint
 ruff format --check .        # check formatting
 ruff format .                # apply formatting
+mypy                         # type-check app/ and migrations/ in strict mode
 ```
+
+mypy reads its settings from `pyproject.toml` and uses the Pydantic plugin. Tests are not type-checked.
 
 ## Continuous integration
 
@@ -411,6 +415,7 @@ GitHub Actions runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml) on ev
 pip install -r requirements-dev.txt
 ruff check .
 ruff format --check .
+mypy
 createdb taskdb_test         # inside the service container
 alembic upgrade head
 alembic check
@@ -460,14 +465,14 @@ Any failing step fails the workflow, including coverage below 90%. When a newer 
 - **Concurrency control for updates**: `ETag` and `If-Match` headers, so two clients editing the same task cannot silently overwrite each other.
 - **API polish**: a `Location` header on `201` responses, and a standard error format such as RFC 9457 problem details.
 - **Operations**: a readiness endpoint that checks the database, structured logging with request IDs, and a production setup for the container (several Uvicorn workers, secrets from a secret store instead of `.env`).
-- **Supply chain and code quality**: a full lock file (for example pip-tools or uv) for every transitive dependency, Dependabot, type checking with mypy or Pyright in CI, and pre-commit hooks.
+- **Supply chain and code quality**: a full lock file (for example pip-tools or uv) for every transitive dependency, Dependabot, and pre-commit hooks.
 
 ## Project structure
 
 ```
 .github/workflows/ci.yml   # CI pipeline
 app/
-  main.py                  # app factory and router registration
+  main.py                  # app factory, router registration and the JSON 500 handler
   core/config.py           # settings loaded from environment variables
   db/base.py               # declarative base, constraint naming convention, ID limit
   db/session.py            # engine and per-request session dependency

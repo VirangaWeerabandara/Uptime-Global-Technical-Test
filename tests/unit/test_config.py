@@ -25,7 +25,19 @@ def test_settings_read_values_from_environment(
     settings = Settings(_env_file=None)
 
     assert settings.app_name == "Custom Name"
-    assert settings.database_url == DATABASE_URL
+    assert settings.database_url.get_secret_value() == DATABASE_URL
+
+
+def test_settings_hide_the_database_password(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", DATABASE_URL)
+
+    settings = Settings(_env_file=None)
+
+    assert "password" not in repr(settings)
+    assert "password" not in str(settings.database_url)
+    assert "password" not in settings.model_dump_json()
 
 
 def test_settings_require_database_url(monkeypatch: pytest.MonkeyPatch) -> None:

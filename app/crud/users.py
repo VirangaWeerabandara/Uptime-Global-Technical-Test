@@ -70,7 +70,7 @@ def delete_user(db: Session, user_id: int) -> None:
     # One statement, so a concurrent delete cannot slip in between a lookup
     # and the delete: whichever request deletes the row second matches none.
     # PostgreSQL unassigns the user's tasks in the same statement.
-    result = db.execute(delete(User).where(User.id == user_id))
-    if result.rowcount == 0:
+    deleted_id = db.scalar(delete(User).where(User.id == user_id).returning(User.id))
+    if deleted_id is None:
         raise UserNotFoundError(user_id)
     db.commit()

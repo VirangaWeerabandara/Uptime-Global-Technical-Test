@@ -93,7 +93,7 @@ def assign_task(db: Session, task: Task, user_id: int | None) -> Task:
 def delete_task(db: Session, task_id: int) -> None:
     # One statement, so a concurrent delete cannot slip in between a lookup
     # and the delete: whichever request deletes the row second matches none.
-    result = db.execute(delete(Task).where(Task.id == task_id))
-    if result.rowcount == 0:
+    deleted_id = db.scalar(delete(Task).where(Task.id == task_id).returning(Task.id))
+    if deleted_id is None:
         raise TaskNotFoundError(task_id)
     db.commit()

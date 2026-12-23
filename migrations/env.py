@@ -23,7 +23,7 @@ if shared_connection is None and config.config_file_name is not None:
 def run_migrations_offline() -> None:
     """Emit SQL to stdout instead of running it (alembic upgrade --sql)."""
     context.configure(
-        url=get_settings().database_url,
+        url=get_settings().database_url.get_secret_value(),
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -45,7 +45,9 @@ def run_migrations_online() -> None:
         run_migrations_on(shared_connection)
         return
 
-    engine = create_engine(get_settings().database_url, poolclass=pool.NullPool)
+    engine = create_engine(
+        get_settings().database_url.get_secret_value(), poolclass=pool.NullPool
+    )
     with engine.connect() as connection:
         run_migrations_on(connection)
     engine.dispose()

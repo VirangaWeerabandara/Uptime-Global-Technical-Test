@@ -342,6 +342,7 @@ class TestFilterTasks:
     def titles(self, response_json: list[dict[str, object]]) -> list[object]:
         return [task["title"] for task in response_json]
 
+    @pytest.mark.usefixtures("filter_data")
     @pytest.mark.parametrize(
         ("status", "expected"),
         [
@@ -353,7 +354,6 @@ class TestFilterTasks:
     def test_filters_by_status(
         self,
         client: TestClient,
-        filter_data: dict[str, int],
         status: str,
         expected: list[str],
     ) -> None:
@@ -363,6 +363,7 @@ class TestFilterTasks:
         assert self.titles(response.json()) == expected
         assert {task["status"] for task in response.json()} == {status}
 
+    @pytest.mark.usefixtures("filter_data")
     @pytest.mark.parametrize(
         ("priority", "expected"),
         [("LOW", ["t1"]), ("MEDIUM", ["t4"]), ("HIGH", ["t2", "t3", "t5"])],
@@ -370,7 +371,6 @@ class TestFilterTasks:
     def test_filters_by_priority(
         self,
         client: TestClient,
-        filter_data: dict[str, int],
         priority: str,
         expected: list[str],
     ) -> None:
@@ -397,9 +397,8 @@ class TestFilterTasks:
             filter_data[user]
         }
 
-    def test_combines_status_and_priority(
-        self, client: TestClient, filter_data: dict[str, int]
-    ) -> None:
+    @pytest.mark.usefixtures("filter_data")
+    def test_combines_status_and_priority(self, client: TestClient) -> None:
         response = client.get(
             TASKS_URL, params={"status": "PENDING", "priority": "HIGH"}
         )
@@ -434,9 +433,8 @@ class TestFilterTasks:
         assert self.titles(response.json()) == ["t5"]
         assert response.json()[0]["id"] == filter_data["t5"]
 
-    def test_filters_apply_before_pagination(
-        self, client: TestClient, filter_data: dict[str, int]
-    ) -> None:
+    @pytest.mark.usefixtures("filter_data")
+    def test_filters_apply_before_pagination(self, client: TestClient) -> None:
         response = client.get(
             TASKS_URL, params={"status": "PENDING", "limit": 2, "offset": 1}
         )
@@ -455,17 +453,15 @@ class TestFilterTasks:
         assert response.status_code == 200
         assert response.json() == []
 
-    def test_unknown_assigned_user_returns_empty_list(
-        self, client: TestClient, filter_data: dict[str, int]
-    ) -> None:
+    @pytest.mark.usefixtures("filter_data")
+    def test_unknown_assigned_user_returns_empty_list(self, client: TestClient) -> None:
         response = client.get(TASKS_URL, params={"assigned_user_id": 999})
 
         assert response.status_code == 200
         assert response.json() == []
 
-    def test_without_filters_returns_every_task(
-        self, client: TestClient, filter_data: dict[str, int]
-    ) -> None:
+    @pytest.mark.usefixtures("filter_data")
+    def test_without_filters_returns_every_task(self, client: TestClient) -> None:
         response = client.get(TASKS_URL)
 
         assert response.status_code == 200
@@ -492,6 +488,7 @@ class TestFilterTasks:
         assert response.status_code == 422
         assert response.json()["detail"][0]["loc"] == ["query", *params]
 
+    @pytest.mark.usefixtures("filter_data")
     @pytest.mark.parametrize(
         "params",
         [
@@ -502,7 +499,7 @@ class TestFilterTasks:
         ],
     )
     def test_unknown_query_parameter_returns_422(
-        self, client: TestClient, filter_data: dict[str, int], params: dict[str, object]
+        self, client: TestClient, params: dict[str, object]
     ) -> None:
         # Ignoring a misspelt filter would return every task instead.
         response = client.get(TASKS_URL, params=params)
@@ -512,8 +509,9 @@ class TestFilterTasks:
         assert error["type"] == "extra_forbidden"
         assert error["loc"] == ["query", *params]
 
+    @pytest.mark.usefixtures("filter_data")
     def test_unknown_query_parameter_is_rejected_alongside_valid_ones(
-        self, client: TestClient, filter_data: dict[str, int]
+        self, client: TestClient
     ) -> None:
         response = client.get(
             TASKS_URL, params={"status": "PENDING", "prioirty": "HIGH"}
